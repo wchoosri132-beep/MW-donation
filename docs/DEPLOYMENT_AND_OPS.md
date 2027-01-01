@@ -5,7 +5,7 @@
 
 ## 1. สถาปัตยกรรมระบบโดยสรุป
 - **Frontend**: React 19 + TypeScript + Vite + Tailwind CSS v4
-- **Backend Server (`server.ts`)**: Express ทำหน้าที่ตรวจสอบรหัสผ่าน (`scrypt`), เข้ารหัส Vault (`AES-256-GCM`), ตรวจสอบรหัส TOTP MFA 2 ชั้น และออกโทเคนเซสชันที่ลงนามด้วย HMAC-SHA256 (อายุ 4 ชั่วโมง)
+- **Backend Server (`server.ts`)**: Express ทำหน้าที่ตรวจสอบรหัสผ่าน (`scrypt`), เข้ารหัส Vault (`AES-256-GCM`) และออกโทเคนเซสชันที่ลงนามด้วย HMAC-SHA256 (อายุ 4 ชั่วโมง)
 - **Central Database**: Firebase Firestore (เชื่อมต่อ Real-time หลายเครื่องพร้อมกัน) แยกชุดข้อมูลสาธารณะ (`public_summary`, `public_donors`, `public_media`) ออกจากข้อมูลภายในและหลักฐานการเงิน (`donations`, `handovers`, `bank_transactions`, `private_attachments`, `audit_events`) ด้วย `firestore.rules`
 
 ---
@@ -13,7 +13,7 @@
 ## 2. การตั้งค่าตัวแปรสภาพแวดล้อมก่อนขึ้นใช้งานจริง (Production)
 กรุณาตั้งค่า Secrets ต่อไปนี้ในระบบ Hosting / Cloud Run (ห้ามใส่ค่าจริงลงในโค้ดหรือ Git):
 1. `MW36_ENV="production"`
-2. `MW36_VAULT_SECRET="<สตริงสุ่มความยาวอย่างน้อย 32 ไบต์>"` — ใช้สำหรับเข้ารหัส AES-256-GCM ของรหัสผ่านและ TOTP Secret ในฐานข้อมูล
+2. `MW36_VAULT_SECRET="<สตริงสุ่มความยาวอย่างน้อย 32 ไบต์>"` — ใช้สำหรับเข้ารหัส AES-256-GCM ของรหัสผ่านในฐานข้อมูล
 3. `MW36_SESSION_SECRET="<สตริงสุ่มความยาวอย่างน้อย 32 ไบต์>"` — ใช้ลงนามเซสชันเจ้าหน้าที่
 4. `MW36_BOOTSTRAP_DIRECTOR_PASSCODE="<รหัสลับสำหรับตั้งค่าเริ่มต้น>"` (ไม่บังคับ)
 

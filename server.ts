@@ -4,7 +4,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import QRCode from 'qrcode';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,80 +29,8 @@ const SESSION_KEY = process.env.MW36_SESSION_SECRET
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
 // ============================================================================
-// Crypto Helpers: scrypt, AES-256-GCM, RFC-6238 TOTP (Base32), Signed Sessions
+// Crypto Helpers: scrypt, AES-256-GCM, Signed Sessions
 // ============================================================================
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-
-function base32Encode(buf: Buffer): string {
-  let bits = 0;
-  let value = 0;
-  let output = '';
-  for (const byte of buf) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-  }
-  return output;
-}
-
-function base32Decode(str: string): Buffer {
-  const cleaned = str.toUpperCase().replace(/[^A-Z2-7]/g, '');
-  let bits = 0;
-  let value = 0;
-  const out: number[] = [];
-  for (const ch of cleaned) {
-    const idx = BASE32_ALPHABET.indexOf(ch);
-    if (idx < 0) continue;
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      out.push((value >>> (bits - 8)) & 255);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(out);
-}
-
-function generateTotpSecret(): string {
-  return base32Encode(crypto.randomBytes(20));
-}
-
-function computeTotp(secretBase32: string, stepOffset = 0): string {
-  const key = base32Decode(secretBase32);
-  const counter = Math.floor(Date.now() / 1000 / 30) + stepOffset;
-  const buf = Buffer.alloc(8);
-  buf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
-  buf.writeUInt32BE(counter >>> 0, 4);
-  const hmac = crypto.createHmac('sha1', key).update(buf).digest();
-  const offset = hmac[hmac.length - 1] & 0x0f;
-  const code =
-    (((hmac[offset] & 0x7f) << 24) |
-      ((hmac[offset + 1] & 0xff) << 16) |
-      ((hmac[offset + 2] & 0xff) << 8) |
-      (hmac[offset + 3] & 0xff)) %
-    1000000;
-  return String(code).padStart(6, '0');
-}
-
-function verifyTotp(secretBase32: string, token: string): boolean {
-  const cleaned = String(token || '').replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(cleaned)) return false;
-  const inputBuf = Buffer.from(cleaned);
-  for (const offset of [-1, 0, 1]) {
-    const expected = Buffer.from(computeTotp(secretBase32, offset));
-    if (crypto.timingSafeEqual(inputBuf, expected)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function hashSecret(secret: string, salt?: string): { salt: string; hash: string } {
   const actualSalt = salt || crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(secret, actualSalt, 64, { N: 16384, r: 8, p: 1 });
@@ -124,8 +51,6 @@ interface StaffVaultPayload {
   passwordHash?: string;
   activationSalt?: string;
   activationHash?: string;
-  totpSecret?: string;
-  recoveryHashes?: Array<{ salt: string; hash: string }>;
 }
 
 function encryptVault(payload: StaffVaultPayload): string {
@@ -154,7 +79,6 @@ interface SessionPayload {
   username: string;
   role: string;
   sessionEpoch: number;
-  mfaVerified: boolean;
   iat: number;
   exp: number;
 }
@@ -182,16 +106,6 @@ function verifySession(token: string): SessionPayload | null {
   }
 }
 
-function generateRecoveryCodes(): { plain: string[]; hashed: Array<{ salt: string; hash: string }> } {
-  const plain: string[] = [];
-  const hashed: Array<{ salt: string; hash: string }> = [];
-  for (let i = 0; i < 6; i++) {
-    const code = `${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-    plain.push(code);
-    hashed.push(hashSecret(code));
-  }
-  return { plain, hashed };
-}
 
 // ============================================================================
 // Express App & API Routes
@@ -217,10 +131,10 @@ app.get('/api/config', (_req, res) => {
   });
 });
 
-// Create or reset a staff password vault (optionally with TOTP MFA setup)
-app.post('/api/staff/vault/create', async (req, res) => {
+// Create or reset a staff password vault
+app.post('/api/staff/vault/create', (req, res) => {
   try {
-    const { staffUid, username, password, enableMfa } = req.body || {};
+    const { staffUid, password } = req.body || {};
     if (typeof staffUid !== 'string' || !/^[a-zA-Z0-9_-]{2,64}$/.test(staffUid)) {
       return res.status(400).json({ error: 'รหัสผู้ใช้ไม่ถูกต้อง' });
     }
@@ -236,30 +150,8 @@ app.post('/api/staff/vault/create', async (req, res) => {
       passwordHash: hash,
     };
 
-    let totpSecret: string | undefined;
-    let otpauthUri: string | undefined;
-    let totpQrDataUrl: string | undefined;
-    let recoveryCodes: string[] | undefined;
-
-    if (enableMfa) {
-      totpSecret = generateTotpSecret();
-      const label = encodeURIComponent(`MW36 Mae Wang:${String(username || staffUid)}`);
-      otpauthUri = `otpauth://totp/${label}?secret=${totpSecret}&issuer=MW36%20Mae%20Wang&digits=6&period=30`;
-      totpQrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 220, margin: 2 });
-      const rec = generateRecoveryCodes();
-      recoveryCodes = rec.plain;
-      payload.totpSecret = totpSecret;
-      payload.recoveryHashes = rec.hashed;
-    }
-
     const vaultCiphertext = encryptVault(payload);
-    return res.json({
-      vaultCiphertext,
-      totpSecret,
-      otpauthUri,
-      totpQrDataUrl,
-      recoveryCodes,
-    });
+    return res.json({ vaultCiphertext });
   } catch (err) {
     console.error('vault/create error:', err);
     return res.status(500).json({ error: 'ไม่สามารถสร้างข้อมูลเข้ารหัสได้' });
@@ -289,9 +181,9 @@ app.post('/api/staff/vault/pending', (req, res) => {
 });
 
 // Activate a pending account using one-time activation code and set a new password
-app.post('/api/staff/vault/activate', async (req, res) => {
+app.post('/api/staff/vault/activate', (req, res) => {
   try {
-    const { staffUid, username, activationCode, newPassword, vaultCiphertext, enableMfa } = req.body || {};
+    const { staffUid, activationCode, newPassword, vaultCiphertext } = req.body || {};
     if (typeof vaultCiphertext !== 'string' || typeof activationCode !== 'string') {
       return res.status(400).json({ error: 'ข้อมูลเปิดใช้งานไม่ครบถ้วน' });
     }
@@ -315,28 +207,8 @@ app.post('/api/staff/vault/activate', async (req, res) => {
       passwordHash: hash,
     };
 
-    let totpSecret: string | undefined;
-    let otpauthUri: string | undefined;
-    let totpQrDataUrl: string | undefined;
-    let recoveryCodes: string[] | undefined;
-
-    if (enableMfa) {
-      totpSecret = generateTotpSecret();
-      const label = encodeURIComponent(`MW36 Mae Wang:${String(username || staffUid)}`);
-      otpauthUri = `otpauth://totp/${label}?secret=${totpSecret}&issuer=MW36%20Mae%20Wang&digits=6&period=30`;
-      totpQrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 220, margin: 2 });
-      const rec = generateRecoveryCodes();
-      recoveryCodes = rec.plain;
-      nextPayload.totpSecret = totpSecret;
-      nextPayload.recoveryHashes = rec.hashed;
-    }
-
     return res.json({
       vaultCiphertext: encryptVault(nextPayload),
-      totpSecret,
-      otpauthUri,
-      totpQrDataUrl,
-      recoveryCodes,
     });
   } catch (err) {
     console.error('vault/activate error:', err);
@@ -344,43 +216,7 @@ app.post('/api/staff/vault/activate', async (req, res) => {
   }
 });
 
-// Enable or reset TOTP MFA on an existing vault (preserves password hash)
-app.post('/api/staff/vault/mfa-setup', async (req, res) => {
-  try {
-    const { staffUid, username, vaultCiphertext } = req.body || {};
-    if (typeof vaultCiphertext !== 'string' || typeof staffUid !== 'string') {
-      return res.status(400).json({ error: 'ข้อมูลไม่ครบถ้วน' });
-    }
-    const existing = decryptVault(vaultCiphertext);
-    if (existing.staffUid !== staffUid) {
-      return res.status(403).json({ error: 'ข้อมูลผู้ใช้ไม่ตรงกัน' });
-    }
-    const totpSecret = generateTotpSecret();
-    const label = encodeURIComponent(`MW36 Mae Wang:${String(username || staffUid)}`);
-    const otpauthUri = `otpauth://totp/${label}?secret=${totpSecret}&issuer=MW36%20Mae%20Wang&digits=6&period=30`;
-    const totpQrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 220, margin: 2 });
-    const rec = generateRecoveryCodes();
-
-    const updatedVault = encryptVault({
-      ...existing,
-      totpSecret,
-      recoveryHashes: rec.hashed,
-    });
-
-    return res.json({
-      vaultCiphertext: updatedVault,
-      totpSecret,
-      otpauthUri,
-      totpQrDataUrl,
-      recoveryCodes: rec.plain,
-    });
-  } catch (err) {
-    console.error('vault/mfa-setup error:', err);
-    return res.status(400).json({ error: 'ไม่สามารถตั้งค่า MFA ได้' });
-  }
-});
-
-// Verify staff password + TOTP MFA and issue short-lived signed session token
+// Verify staff password and issue short-lived signed session token
 app.post('/api/staff/vault/verify', (req, res) => {
   try {
     const {
@@ -389,8 +225,6 @@ app.post('/api/staff/vault/verify', (req, res) => {
       role,
       sessionEpoch,
       password,
-      totpCode,
-      mfaEnabled,
       vaultCiphertext,
     } = req.body || {};
 
@@ -408,29 +242,6 @@ app.post('/api/staff/vault/verify', (req, res) => {
       return res.status(401).json({ error: 'รหัสผ่านไม่ถูกต้อง' });
     }
 
-    let updatedVaultCiphertext: string | undefined;
-    let mfaVerified = false;
-
-    if (mfaEnabled && vault.totpSecret) {
-      if (!totpCode || typeof totpCode !== 'string' || !totpCode.trim()) {
-        return res.status(401).json({ error: 'กรุณากรอกรหัสยืนยัน 2 ขั้น (MFA 6 หลัก หรือรหัสกู้คืน)', requireMfa: true });
-      }
-      const trimmed = totpCode.trim().toUpperCase();
-      if (verifyTotp(vault.totpSecret, trimmed)) {
-        mfaVerified = true;
-      } else if (vault.recoveryHashes?.length) {
-        const idx = vault.recoveryHashes.findIndex((rc) => verifySecret(trimmed, rc.salt, rc.hash));
-        if (idx >= 0) {
-          mfaVerified = true;
-          const remaining = vault.recoveryHashes.filter((_, i) => i !== idx);
-          updatedVaultCiphertext = encryptVault({ ...vault, recoveryHashes: remaining });
-        }
-      }
-      if (!mfaVerified) {
-        return res.status(401).json({ error: 'รหัส MFA หรือรหัสกู้คืนไม่ถูกต้อง', requireMfa: true });
-      }
-    }
-
     const now = Date.now();
     const exp = now + SESSION_TTL_MS;
     const token = signSession({
@@ -438,7 +249,6 @@ app.post('/api/staff/vault/verify', (req, res) => {
       username: String(username || ''),
       role: String(role || ''),
       sessionEpoch: Number(sessionEpoch || 1),
-      mfaVerified,
       iat: now,
       exp,
     });
@@ -446,8 +256,6 @@ app.post('/api/staff/vault/verify', (req, res) => {
     return res.json({
       token,
       expiresAt: new Date(exp).toISOString(),
-      mfaVerified,
-      updatedVaultCiphertext,
     });
   } catch (err) {
     console.error('vault/verify error:', err);

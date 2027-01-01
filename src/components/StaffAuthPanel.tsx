@@ -5,7 +5,6 @@ import {
   LogIn,
   LogOut,
   KeyRound,
-  Lock,
   UserCheck,
   CheckCircle2,
   AlertCircle,
@@ -49,8 +48,6 @@ export function StaffAuthPanel({
   const [selectedUid, setSelectedUid] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
-  const [totpCode, setTotpCode] = useState('');
-  const [needsMfaInput, setNeedsMfaInput] = useState(false);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
 
@@ -59,14 +56,8 @@ export function StaffAuthPanel({
   const [bootName, setBootName] = useState('ผู้อำนวยการโรงพยาบาล');
   const [bootPw, setBootPw] = useState('');
   const [bootPw2, setBootPw2] = useState('');
-  const [bootEnableMfa, setBootEnableMfa] = useState(true);
   const [bootBusy, setBootBusy] = useState(false);
-  const [bootMfaResult, setBootMfaResult] = useState<{
-    username: string;
-    totpQrDataUrl?: string;
-    totpSecret?: string;
-    recoveryCodes?: string[];
-  } | null>(null);
+  const [bootCreatedName, setBootCreatedName] = useState<string | null>(null);
 
   // Pending Account Activation modal (for imported MW36-users.json users)
   const [activateOpen, setActivateOpen] = useState(false);
@@ -74,14 +65,8 @@ export function StaffAuthPanel({
   const [actCode, setActCode] = useState('');
   const [actPw, setActPw] = useState('');
   const [actPw2, setActPw2] = useState('');
-  const [actEnableMfa, setActEnableMfa] = useState(false);
   const [actBusy, setActBusy] = useState(false);
-  const [actResult, setActResult] = useState<{
-    username: string;
-    totpQrDataUrl?: string;
-    totpSecret?: string;
-    recoveryCodes?: string[];
-  } | null>(null);
+  const [actDoneName, setActDoneName] = useState<string | null>(null);
 
   const isOwner =
     firebaseUser?.email?.toLowerCase() === SYSTEM_OWNER_EMAIL.toLowerCase();
@@ -127,8 +112,6 @@ export function StaffAuthPanel({
   const openRoleLogin = (role: StaffRole) => {
     setLoginError('');
     setPassword('');
-    setTotpCode('');
-    setNeedsMfaInput(false);
     const matching = staffUsers.filter(
       (u) => u.role === role && u.active && u.status === 'active'
     );
@@ -146,18 +129,12 @@ export function StaffAuthPanel({
         staffUid: selectedUserObj.uid,
         role: activeRolePrompt,
         password,
-        totpCode: totpCode.trim() || undefined,
       });
       onSelectRolePrompt(null);
       setPassword('');
-      setTotpCode('');
       onStaffLoggedIn(session);
     } catch (err) {
-      const eObj = err as Error & { requireMfa?: boolean };
-      if (eObj.requireMfa) {
-        setNeedsMfaInput(true);
-      }
-      setLoginError(eObj.message || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+      setLoginError(err instanceof Error ? err.message : 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
     } finally {
       setLoginBusy(false);
     }
@@ -180,15 +157,9 @@ export function StaffAuthPanel({
         username: bootName.trim(),
         role: 'director',
         password: bootPw,
-        enableMfa: bootEnableMfa,
       });
       await onStaffUsersChanged();
-      setBootMfaResult({
-        username: res.user.username,
-        totpQrDataUrl: res.totpQrDataUrl,
-        totpSecret: res.totpSecret,
-        recoveryCodes: res.recoveryCodes,
-      });
+      setBootCreatedName(res.user.username);
       onToast('success', `สร้างบัญชีผู้บริหาร "${res.user.username}" เรียบร้อยแล้ว`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'ไม่สามารถสร้างบัญชีเริ่มต้นได้');
@@ -210,19 +181,13 @@ export function StaffAuthPanel({
     setActBusy(true);
     try {
       const target = pendingUsers.find((u) => u.uid === actUid);
-      const res = await activatePendingAccount({
+      await activatePendingAccount({
         staffUid: actUid,
         activationCode: actCode.trim(),
         newPassword: actPw,
-        enableMfa: actEnableMfa || target?.role === 'director',
       });
       await onStaffUsersChanged();
-      setActResult({
-        username: target?.username || '',
-        totpQrDataUrl: res.totpQrDataUrl,
-        totpSecret: res.totpSecret,
-        recoveryCodes: res.recoveryCodes,
-      });
+      setActDoneName(target?.username || '');
       onToast('success', 'เปิดใช้งานบัญชีสำเร็จแล้ว');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'รหัสเปิดใช้งานไม่ถูกต้อง');
@@ -280,7 +245,7 @@ export function StaffAuthPanel({
               <button
                 type="button"
                 onClick={() => {
-                  setBootMfaResult(null);
+                  setBootCreatedName(null);
                   setBootPw('');
                   setBootPw2('');
                   setBootstrapOpen(true);
@@ -299,7 +264,7 @@ export function StaffAuthPanel({
                   setActCode('');
                   setActPw('');
                   setActPw2('');
-                  setActResult(null);
+                  setActDoneName(null);
                   setActivateOpen(true);
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#1f6a4d] text-[#ffdf85] font-semibold hover:bg-[#277e5d]"
@@ -364,14 +329,13 @@ export function StaffAuthPanel({
                 value={selectedUserObj?.uid || ''}
                 onChange={(e) => {
                   setSelectedUid(e.target.value);
-                  setNeedsMfaInput(false);
                   setLoginError('');
                 }}
                 className="w-full rounded-lg border border-[#cfdcd3] px-3 py-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#14533c]/30 focus:border-[#14533c]"
               >
                 {roleUsers.map((u) => (
                   <option key={u.uid} value={u.uid}>
-                    {u.username} {u.mfaEnabled ? '(MFA)' : ''}
+                    {u.username}
                   </option>
                 ))}
               </select>
@@ -401,23 +365,6 @@ export function StaffAuthPanel({
                 </button>
               </div>
             </div>
-
-            {(selectedUserObj?.mfaEnabled || needsMfaInput) && (
-              <div className="p-3.5 rounded-lg bg-[#f6f8f5] border border-[#dce5de] space-y-2">
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-[#14533c]">
-                  <Lock className="w-3.5 h-3.5" />
-                  รหัสยืนยันตัวตน 2 ชั้น (TOTP 6 หลัก หรือรหัสกู้คืน)
-                </label>
-                <input
-                  type="text"
-                  value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value)}
-                  required={Boolean(selectedUserObj?.mfaEnabled)}
-                  placeholder="เช่น 123456 หรือ XXXX-XXXX"
-                  className="w-full rounded-lg border border-[#cfdcd3] px-3 py-2 text-sm bg-white tabular-nums tracking-wider focus:outline-none focus:ring-2 focus:ring-[#14533c]/30"
-                />
-              </div>
-            )}
 
             {loginError && (
               <div className="p-3 rounded-lg bg-[#fef3f2] border border-[#fecdca] text-xs text-[#b42318] flex items-center gap-2">
@@ -454,44 +401,12 @@ export function StaffAuthPanel({
         subtitle="สร้างบัญชีผู้บริหารคนแรกเข้าฐานข้อมูลกลาง (ปิดรับสมัครอัตโนมัติทันทีหลังสร้างเสร็จ)"
         size="md"
       >
-        {bootMfaResult ? (
+        {bootCreatedName ? (
           <div className="space-y-4">
             <div className="p-3.5 rounded-lg bg-[#e9f3ee] border border-[#b9dbc9] text-[#0e3d2b] flex items-center gap-2 text-sm font-semibold">
               <CheckCircle2 className="w-5 h-5 shrink-0" />
-              สร้างบัญชีผู้บริหาร "{bootMfaResult.username}" สำเร็จแล้ว
+              สร้างบัญชีผู้บริหาร "{bootCreatedName}" สำเร็จแล้ว
             </div>
-            {bootMfaResult.totpQrDataUrl && (
-              <div className="grid sm:grid-cols-2 gap-4 items-center p-4 rounded-lg border border-[#dce5de] bg-[#fbfcfb]">
-                <div className="flex flex-col items-center">
-                  <img
-                    src={bootMfaResult.totpQrDataUrl}
-                    alt="QR สำหรับแอปยืนยันตัวตน TOTP"
-                    className="w-44 h-44 border border-[#dce5de] rounded-lg bg-white p-2"
-                  />
-                  <span className="text-xs text-[#5a6c60] mt-2">
-                    สแกนด้วย Google Authenticator
-                  </span>
-                </div>
-                <div className="space-y-2 text-xs">
-                  <p className="font-bold text-[#1e2d24]">รหัสลับ TOTP (เก็บเป็นความลับ):</p>
-                  <code className="block p-2 rounded bg-white border border-[#dce5de] break-all font-mono">
-                    {bootMfaResult.totpSecret}
-                  </code>
-                  {bootMfaResult.recoveryCodes && (
-                    <>
-                      <p className="font-bold text-[#1e2d24] pt-1">
-                        รหัสกู้คืนฉุกเฉิน (ใช้ได้ครั้งเดียว บันทึกเก็บไว้ทันที):
-                      </p>
-                      <div className="grid grid-cols-2 gap-1 font-mono bg-white p-2 rounded border border-[#dce5de]">
-                        {bootMfaResult.recoveryCodes.map((c) => (
-                          <span key={c}>{c}</span>
-                        ))}
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
             <div className="flex justify-end">
               <button
                 type="button"
@@ -547,15 +462,6 @@ export function StaffAuthPanel({
                 />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-sm text-[#1e2d24] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={bootEnableMfa}
-                onChange={(e) => setBootEnableMfa(e.target.checked)}
-                className="rounded border-[#cfdcd3] text-[#14533c]"
-              />
-              เปิดใช้งานการยืนยันตัวตน 2 ชั้น (TOTP MFA) สำหรับผู้บริหาร (แนะนำ)
-            </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -584,28 +490,11 @@ export function StaffAuthPanel({
         subtitle="สำหรับรายชื่อที่ผู้บริหารนำเข้าจากไฟล์ MW36-users.json โดยใช้รหัสเปิดใช้งานแบบใช้ครั้งเดียว"
         size="md"
       >
-        {actResult ? (
+        {actDoneName ? (
           <div className="space-y-4">
             <div className="p-3 rounded-lg bg-[#e9f3ee] text-[#0e3d2b] text-sm font-semibold">
-              เปิดใช้งานบัญชี "{actResult.username}" เรียบร้อยแล้ว สามารถเข้าสู่ระบบได้ทันที
+              เปิดใช้งานบัญชี "{actDoneName}" เรียบร้อยแล้ว สามารถเข้าสู่ระบบได้ทันที
             </div>
-            {actResult.totpQrDataUrl && (
-              <div className="grid sm:grid-cols-2 gap-4 items-center p-4 rounded-lg border border-[#dce5de]">
-                <img
-                  src={actResult.totpQrDataUrl}
-                  alt="TOTP QR"
-                  className="w-40 h-40 mx-auto border rounded-lg p-1"
-                />
-                <div className="space-y-2 text-xs">
-                  <p className="font-bold">รหัสกู้คืนฉุกเฉิน:</p>
-                  <div className="grid grid-cols-2 gap-1 font-mono bg-[#f6f8f5] p-2 rounded">
-                    {(actResult.recoveryCodes || []).map((c) => (
-                      <span key={c}>{c}</span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
             <div className="flex justify-end">
               <button
                 type="button"
@@ -643,7 +532,7 @@ export function StaffAuthPanel({
                 value={actCode}
                 onChange={(e) => setActCode(e.target.value)}
                 required
-                placeholder="เช่น A1B2-C3D4-E5F6"
+                placeholder="เช่น MW36-A1B2C3D4"
                 className="w-full rounded-lg border border-[#cfdcd3] px-3 py-2 text-sm font-mono uppercase"
               />
             </div>
@@ -675,14 +564,6 @@ export function StaffAuthPanel({
                 />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-xs text-[#1e2d24] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={actEnableMfa}
-                onChange={(e) => setActEnableMfa(e.target.checked)}
-              />
-              เปิดใช้งาน TOTP MFA เพิ่มความปลอดภัย (บังคับอัตโนมัติสำหรับผู้บริหาร)
-            </label>
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"

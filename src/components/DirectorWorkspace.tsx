@@ -5,7 +5,6 @@ import {
   Upload,
   Edit3,
   KeyRound,
-  ShieldCheck,
   Database,
   Trash2,
   AlertTriangle,
@@ -33,7 +32,6 @@ import {
 } from '../lib/domain';
 import {
   clearStagingSyntheticData,
-  configureStaffMfa,
   createOrBootstrapStaffUser,
   directorCorrectDonation,
   importApprovedRosterUsers,
@@ -115,18 +113,9 @@ export function DirectorWorkspace({
   const [newUsername, setNewUsername] = useState('');
   const [newRole, setNewRole] = useState<StaffRole>('intake');
   const [newPassword, setNewPassword] = useState('');
-  const [newEnableMfa, setNewEnableMfa] = useState(false);
 
   const [resetTarget, setResetTarget] = useState<StaffUser | null>(null);
   const [resetPw, setResetPw] = useState('');
-
-  // MFA QR display modal
-  const [mfaSecretModal, setMfaSecretModal] = useState<{
-    username: string;
-    totpQrDataUrl?: string;
-    totpSecret?: string;
-    recoveryCodes?: string[];
-  } | null>(null);
 
   // Roster JSON Import modal
   const [rosterModalOpen, setRosterModalOpen] = useState(false);
@@ -239,21 +228,11 @@ export function DirectorWorkspace({
         username: newUsername,
         role: newRole,
         password: newPassword,
-        enableMfa: newEnableMfa || newRole === 'director',
       });
       setAddUserOpen(false);
       setNewUsername('');
       setNewPassword('');
-      setNewEnableMfa(false);
       await onRefreshUsers();
-      if (res.totpQrDataUrl) {
-        setMfaSecretModal({
-          username: res.user.username,
-          totpQrDataUrl: res.totpQrDataUrl,
-          totpSecret: res.totpSecret,
-          recoveryCodes: res.recoveryCodes,
-        });
-      }
       onToast('success', `เพิ่มผู้ใช้ "${res.user.username}" เรียบร้อยแล้ว`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'ไม่สามารถเพิ่มผู้ใช้ได้');
@@ -267,35 +246,18 @@ export function DirectorWorkspace({
     if (!resetTarget) return;
     setBusy(true);
     try {
-      const res = await resetStaffPassword({
+      const uname = resetTarget.username;
+      await resetStaffPassword({
         actor,
         targetUid: resetTarget.uid,
         newPassword: resetPw,
       });
-      const uname = resetTarget.username;
       setResetTarget(null);
       setResetPw('');
       await onRefreshUsers();
-      if (res.totpQrDataUrl) {
-        setMfaSecretModal({ username: uname, ...res });
-      }
       onToast('success', `รีเซ็ตรหัสผ่านและยกเลิกเซสชันเดิมของ "${uname}" แล้ว`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'ไม่สามารถรีเซ็ตรหัสผ่านได้');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSetupMfa = async (u: StaffUser) => {
-    setBusy(true);
-    try {
-      const res = await configureStaffMfa({ actor, targetUid: u.uid });
-      await onRefreshUsers();
-      setMfaSecretModal({ username: u.username, ...res });
-      onToast('success', `ตั้งค่า TOTP MFA ให้ "${u.username}" เรียบร้อย`);
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'ไม่สามารถตั้งค่า MFA ได้');
     } finally {
       setBusy(false);
     }
@@ -669,7 +631,7 @@ export function DirectorWorkspace({
             <div>
               <h3 className="text-sm font-bold text-[#14533c] flex items-center gap-1.5">
                 <Users className="w-4 h-4" />
-                จัดการบัญชีเจ้าหน้าที่ทั้ง 5 บทบาท และ MFA ผู้บริหาร
+                จัดการบัญชีเจ้าหน้าที่ทั้ง 5 บทบาท
               </h3>
               <p className="text-xs text-[#5a6c60]">
                 รหัสผ่านถูกเข้ารหัสฝั่งเซิร์ฟเวอร์ (scrypt + AES-256-GCM) ไม่เก็บรหัสผ่านในไฟล์นำเข้า/ส่งออก
@@ -713,7 +675,7 @@ export function DirectorWorkspace({
                 <tr>
                   <th className="px-3.5 py-2.5">ชื่อผู้ใช้</th>
                   <th className="px-3.5 py-2.5">บทบาท</th>
-                  <th className="px-3.5 py-2.5">สถานะ / MFA</th>
+                  <th className="px-3.5 py-2.5">สถานะ</th>
                   <th className="px-3.5 py-2.5 text-right">จัดการสิทธิ์</th>
                 </tr>
               </thead>
@@ -743,20 +705,8 @@ export function DirectorWorkspace({
                           ? 'รอเปิดใช้งานด้วยรหัส'
                           : 'ปิดใช้งาน'}
                       </span>
-                      {' · '}
-                      <span className="text-[#5a6c60]">
-                        {u.mfaEnabled ? 'MFA เปิดใช้งาน' : 'ยังไม่เปิด MFA'}
-                      </span>
                     </td>
                     <td className="px-3.5 py-2.5 text-right whitespace-nowrap space-x-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleSetupMfa(u)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#cfdcd3] text-xs font-semibold hover:bg-[#f6f8f5]"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5 text-[#14533c]" />
-                        ตั้งค่า MFA
-                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1180,15 +1130,6 @@ export function DirectorWorkspace({
               className="w-full rounded-lg border border-[#cfdcd3] px-3 py-2 text-sm"
             />
           </div>
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input
-              type="checkbox"
-              checked={newEnableMfa || newRole === 'director'}
-              disabled={newRole === 'director'}
-              onChange={(e) => setNewEnableMfa(e.target.checked)}
-            />
-            เปิดใช้งาน TOTP MFA (บังคับสำหรับบทบาทผู้บริหาร)
-          </label>
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
@@ -1247,43 +1188,6 @@ export function DirectorWorkspace({
         </form>
       </Modal>
 
-      {/* Modal: Display Generated MFA QR & Recovery Codes */}
-      <Modal
-        open={Boolean(mfaSecretModal)}
-        onClose={() => setMfaSecretModal(null)}
-        title={`ตั้งค่า TOTP MFA: ${mfaSecretModal?.username || ''}`}
-        subtitle="สแกน QR ด้วยแอป Authenticator และเก็บรหัสกู้คืนฉุกเฉินไว้ในที่ปลอดภัย (แสดงเพียงครั้งเดียว)"
-        size="md"
-      >
-        {mfaSecretModal && (
-          <div className="grid sm:grid-cols-2 gap-4 items-center">
-            {mfaSecretModal.totpQrDataUrl && (
-              <img
-                src={mfaSecretModal.totpQrDataUrl}
-                alt="TOTP MFA QR"
-                className="w-44 h-44 mx-auto border rounded-lg p-2 bg-white"
-              />
-            )}
-            <div className="space-y-2 text-xs">
-              <p className="font-bold">Secret Key:</p>
-              <code className="block p-2 rounded bg-[#f6f8f5] border break-all font-mono">
-                {mfaSecretModal.totpSecret}
-              </code>
-              {mfaSecretModal.recoveryCodes && (
-                <>
-                  <p className="font-bold pt-1">รหัสกู้คืนฉุกเฉิน (ใช้ได้ครั้งเดียว):</p>
-                  <div className="grid grid-cols-2 gap-1 font-mono bg-[#f6f8f5] p-2 rounded border">
-                    {mfaSecretModal.recoveryCodes.map((c) => (
-                      <span key={c}>{c}</span>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-      </Modal>
-
       {/* Modal: Roster JSON Import (mw36-roster-v1) */}
       <Modal
         open={rosterModalOpen}
@@ -1314,11 +1218,6 @@ export function DirectorWorkspace({
                   ผ่านการตรวจสอบ {rosterPreview.valid.length} รายการ · ไม่ผ่าน/ซ้ำ{' '}
                   {rosterPreview.rejected.length} รายการ
                 </p>
-                {rosterPreview.hasDirectorRole && (
-                  <p className="text-[#8c520d] font-bold mt-1">
-                    หมายเหตุ: ไฟล์มีบัญชีบทบาท "ผู้บริหาร" ระบบจะบังคับเปิด MFA เมื่อเปิดใช้งานบัญชี
-                  </p>
-                )}
               </div>
               {rosterPreview.rejected.length > 0 && (
                 <div className="p-2.5 rounded-lg bg-[#fef3f2] border border-[#fecdca] text-[#b42318] space-y-0.5">

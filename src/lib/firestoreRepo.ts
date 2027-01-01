@@ -35,7 +35,6 @@ import {
   activateStaffVault,
   createPendingStaffVault,
   createStaffVault,
-  setupStaffMfa,
   verifyStaffLogin,
 } from './authApi';
 import {
@@ -238,14 +237,8 @@ export async function createOrBootstrapStaffUser(params: {
   username: string;
   role: StaffRole;
   password: string;
-  enableMfa?: boolean;
   legacyId?: string;
-}): Promise<{
-  user: StaffUser;
-  totpQrDataUrl?: string;
-  totpSecret?: string;
-  recoveryCodes?: string[];
-}> {
+}): Promise<{ user: StaffUser }> {
   const username = params.username.trim();
   const usernameLower = username.toLowerCase();
   if (!username || username.length > 80) throw new Error('กรุณาระบุชื่อผู้ใช้ (ไม่เกิน 80 ตัวอักษร)');
@@ -256,12 +249,10 @@ export async function createOrBootstrapStaffUser(params: {
   }
 
   const uid = genId('USR');
-  const shouldMfa = Boolean(params.enableMfa);
   const vaultRes = await createStaffVault({
     staffUid: uid,
     username,
     password: params.password,
-    enableMfa: shouldMfa,
   });
 
   const now = new Date().toISOString();
@@ -273,8 +264,8 @@ export async function createOrBootstrapStaffUser(params: {
     role: params.role,
     active: true,
     status: 'active',
-    mfaEnabled: shouldMfa,
-    mfaRequired: params.role === 'director',
+    mfaEnabled: false,
+    mfaRequired: false,
     sessionEpoch: 1,
     version: 1,
     createdAt: now,
@@ -300,22 +291,16 @@ export async function createOrBootstrapStaffUser(params: {
     action: params.actor ? 'create_staff_user' : 'bootstrap_director_account',
     entityType: 'staff_user',
     entityId: uid,
-    afterSummary: `${username} (${params.role}) MFA=${shouldMfa}`,
+    afterSummary: `${username} (${params.role})`,
   });
 
-  return {
-    user,
-    totpQrDataUrl: vaultRes.totpQrDataUrl,
-    totpSecret: vaultRes.totpSecret,
-    recoveryCodes: vaultRes.recoveryCodes,
-  };
+  return { user };
 }
 
 export async function loginStaffMember(params: {
   staffUid: string;
   role: StaffRole;
   password: string;
-  totpCode?: string;
 }): Promise<StaffSession> {
   const userSnap = await getDoc(doc(db, 'staff_users', params.staffUid));
   if (!userSnap.exists()) throw new Error('ไม่พบบัญชีผู้ใช้นี้');
@@ -341,26 +326,15 @@ export async function loginStaffMember(params: {
     role: user.role,
     sessionEpoch: user.sessionEpoch,
     password: params.password,
-    totpCode: params.totpCode,
-    mfaEnabled: user.mfaEnabled,
     vaultCiphertext: vault.vaultCiphertext,
   });
-
-  if (verifyRes.updatedVaultCiphertext) {
-    await setDoc(doc(db, 'staff_vault', user.uid), {
-      staffUid: user.uid,
-      vaultCiphertext: verifyRes.updatedVaultCiphertext,
-      sessionEpoch: user.sessionEpoch,
-      updatedAt: new Date().toISOString(),
-    });
-  }
 
   return {
     staffUid: user.uid,
     username: user.username,
     role: user.role,
     sessionEpoch: user.sessionEpoch,
-    mfaVerified: verifyRes.mfaVerified,
+    mfaVerified: false,
     token: verifyRes.token,
     expiresAt: verifyRes.expiresAt,
   };
@@ -370,8 +344,7 @@ export async function resetStaffPassword(params: {
   actor: StaffActor;
   targetUid: string;
   newPassword: string;
-  enableMfa?: boolean;
-}): Promise<{ totpQrDataUrl?: string; totpSecret?: string; recoveryCodes?: string[] }> {
+}): Promise<void> {
   if (params.actor.role !== 'director') throw new Error('เฉพาะผู้บริหารเท่านั้นที่รีเซ็ตรหัสผ่านได้');
   const snap = await getDoc(doc(db, 'staff_users', params.targetUid));
   if (!snap.exists()) throw new Error('ไม่พบบัญชีผู้ใช้');
@@ -381,7 +354,6 @@ export async function resetStaffPassword(params: {
     staffUid: target.uid,
     username: target.username,
     password: params.newPassword,
-    enableMfa: params.enableMfa ?? target.mfaEnabled,
   });
 
   const now = new Date().toISOString();
@@ -391,7 +363,8 @@ export async function resetStaffPassword(params: {
     ...target,
     active: true,
     status: 'active',
-    mfaEnabled: params.enableMfa ?? target.mfaEnabled,
+    mfaEnabled: false,
+    mfaRequired: false,
     sessionEpoch: nextEpoch,
     version: target.version + 1,
     updatedAt: now,
@@ -411,62 +384,6 @@ export async function resetStaffPassword(params: {
     entityId: target.uid,
     afterSummary: `รีเซ็ตรหัสและยกเลิกเซสชันเดิมของ ${target.username}`,
   });
-
-  return {
-    totpQrDataUrl: vaultRes.totpQrDataUrl,
-    totpSecret: vaultRes.totpSecret,
-    recoveryCodes: vaultRes.recoveryCodes,
-  };
-}
-
-export async function configureStaffMfa(params: {
-  actor: StaffActor;
-  targetUid: string;
-}): Promise<{ totpQrDataUrl?: string; totpSecret?: string; recoveryCodes?: string[] }> {
-  if (params.actor.role !== 'director') throw new Error('เฉพาะผู้บริหารเท่านั้นที่ตั้งค่า MFA ได้');
-  const [userSnap, vaultSnap] = await Promise.all([
-    getDoc(doc(db, 'staff_users', params.targetUid)),
-    getDoc(doc(db, 'staff_vault', params.targetUid)),
-  ]);
-  if (!userSnap.exists() || !vaultSnap.exists()) throw new Error('ไม่พบบัญชีผู้ใช้');
-  const target = userSnap.data() as StaffUser;
-  const vault = vaultSnap.data() as { vaultCiphertext: string };
-
-  const res = await setupStaffMfa({
-    staffUid: target.uid,
-    username: target.username,
-    vaultCiphertext: vault.vaultCiphertext,
-  });
-
-  const now = new Date().toISOString();
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'staff_users', target.uid), {
-    ...target,
-    mfaEnabled: true,
-    version: target.version + 1,
-    updatedAt: now,
-  });
-  batch.set(doc(db, 'staff_vault', target.uid), {
-    staffUid: target.uid,
-    vaultCiphertext: res.vaultCiphertext,
-    sessionEpoch: target.sessionEpoch,
-    updatedAt: now,
-  });
-  await batch.commit();
-
-  await appendAuditEvent({
-    actor: params.actor,
-    action: 'enable_staff_mfa',
-    entityType: 'staff_user',
-    entityId: target.uid,
-    afterSummary: `เปิด/ตั้งค่า MFA ใหม่ให้ ${target.username}`,
-  });
-
-  return {
-    totpQrDataUrl: res.totpQrDataUrl,
-    totpSecret: res.totpSecret,
-    recoveryCodes: res.recoveryCodes,
-  };
 }
 
 export async function toggleStaffAccountActive(params: {
@@ -522,7 +439,7 @@ export async function importApprovedRosterUsers(params: {
       active: false,
       status: 'pending_activation',
       mfaEnabled: false,
-      mfaRequired: item.role === 'director',
+      mfaRequired: false,
       sessionEpoch: 1,
       version: 1,
       createdAt: now,
@@ -555,8 +472,7 @@ export async function activatePendingAccount(params: {
   staffUid: string;
   activationCode: string;
   newPassword: string;
-  enableMfa: boolean;
-}): Promise<{ totpQrDataUrl?: string; totpSecret?: string; recoveryCodes?: string[] }> {
+}): Promise<void> {
   const [userSnap, vaultSnap] = await Promise.all([
     getDoc(doc(db, 'staff_users', params.staffUid)),
     getDoc(doc(db, 'staff_vault', params.staffUid)),
@@ -566,14 +482,12 @@ export async function activatePendingAccount(params: {
   if (user.status !== 'pending_activation') throw new Error('บัญชีนี้เปิดใช้งานไปแล้ว');
   const vault = vaultSnap.data() as { vaultCiphertext: string };
 
-  const shouldMfa = params.enableMfa || user.role === 'director';
   const res = await activateStaffVault({
     staffUid: user.uid,
     username: user.username,
     activationCode: params.activationCode,
     newPassword: params.newPassword,
     vaultCiphertext: vault.vaultCiphertext,
-    enableMfa: shouldMfa,
   });
 
   const now = new Date().toISOString();
@@ -582,7 +496,8 @@ export async function activatePendingAccount(params: {
     ...user,
     active: true,
     status: 'active',
-    mfaEnabled: shouldMfa,
+    mfaEnabled: false,
+    mfaRequired: false,
     version: user.version + 1,
     updatedAt: now,
   });
@@ -601,12 +516,6 @@ export async function activatePendingAccount(params: {
     entityId: user.uid,
     afterSummary: `เปิดใช้งานบัญชี ${user.username} สำเร็จ`,
   });
-
-  return {
-    totpQrDataUrl: res.totpQrDataUrl,
-    totpSecret: res.totpSecret,
-    recoveryCodes: res.recoveryCodes,
-  };
 }
 
 // ============================================================================

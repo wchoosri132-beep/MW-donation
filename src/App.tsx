@@ -279,7 +279,6 @@ function MW36AppShell() {
                 <p className="text-xs text-[#cde3d8] flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#ffdf85]" />
                   ผู้ปฏิบัติงาน: <strong>{staffSession.username}</strong>
-                  {staffSession.mfaVerified && ' • ยืนยัน MFA แล้ว'}
                 </p>
               </div>
             </div>

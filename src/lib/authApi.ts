@@ -1,16 +1,10 @@
 export interface VaultCreateResponse {
   vaultCiphertext: string;
-  totpSecret?: string;
-  otpauthUri?: string;
-  totpQrDataUrl?: string;
-  recoveryCodes?: string[];
 }
 
 export interface VaultVerifyResponse {
   token: string;
   expiresAt: string;
-  mfaVerified: boolean;
-  updatedVaultCiphertext?: string;
 }
 
 export interface ServerConfigResponse {
@@ -30,10 +24,8 @@ async function apiPost<T>(url: string, body: unknown, token?: string): Promise<T
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || 'เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์') as Error & {
-      requireMfa?: boolean;
       status?: number;
     };
-    err.requireMfa = Boolean(data.requireMfa);
     err.status = res.status;
     throw err;
   }
@@ -52,7 +44,6 @@ export function createStaffVault(params: {
   staffUid: string;
   username: string;
   password: string;
-  enableMfa?: boolean;
 }): Promise<VaultCreateResponse> {
   return apiPost<VaultCreateResponse>('/api/staff/vault/create', params);
 }
@@ -70,17 +61,8 @@ export function activateStaffVault(params: {
   activationCode: string;
   newPassword: string;
   vaultCiphertext: string;
-  enableMfa?: boolean;
 }): Promise<VaultCreateResponse> {
   return apiPost<VaultCreateResponse>('/api/staff/vault/activate', params);
-}
-
-export function setupStaffMfa(params: {
-  staffUid: string;
-  username: string;
-  vaultCiphertext: string;
-}): Promise<VaultCreateResponse> {
-  return apiPost<VaultCreateResponse>('/api/staff/vault/mfa-setup', params);
 }
 
 export function verifyStaffLogin(params: {
@@ -89,8 +71,6 @@ export function verifyStaffLogin(params: {
   role: string;
   sessionEpoch: number;
   password: string;
-  totpCode?: string;
-  mfaEnabled: boolean;
   vaultCiphertext: string;
 }): Promise<VaultVerifyResponse> {
   return apiPost<VaultVerifyResponse>('/api/staff/vault/verify', params);
@@ -103,7 +83,6 @@ export function verifyStaffSessionToken(token: string): Promise<{
     username: string;
     role: string;
     sessionEpoch: number;
-    mfaVerified: boolean;
     exp: number;
   };
 }> {
