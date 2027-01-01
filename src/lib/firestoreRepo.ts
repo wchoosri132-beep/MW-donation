@@ -204,26 +204,8 @@ export async function fetchPublicSnapshot(): Promise<{
 }
 
 // ============================================================================
-// Workstation & Staff Account Management
+// Director Gmail Allowlist & Staff Account Management
 // ============================================================================
-export async function ensureOwnerWorkstation(authUid: string, email: string): Promise<void> {
-  try {
-    const ref = doc(db, 'workstations', authUid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        authUid,
-        email,
-        label: 'System Owner Workstation',
-        isOwner: true,
-        active: true,
-        createdAt: new Date().toISOString(),
-      });
-    }
-  } catch {
-    // Non-critical legacy record
-  }
-}
 
 export async function checkDirectorEmailAuthorized(email: string): Promise<boolean> {
   const normalized = email.trim().toLowerCase();

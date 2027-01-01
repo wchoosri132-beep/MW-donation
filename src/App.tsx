@@ -12,7 +12,6 @@ import {
 } from './lib/domain';
 import {
   checkDirectorEmailAuthorized,
-  ensureOwnerWorkstation,
   fetchAllInternalData,
   fetchPublicSnapshot,
   listStaffUsers,
@@ -178,7 +177,6 @@ function MW36AppShell() {
         const lowerEmail = user.email.toLowerCase();
         if (lowerEmail === SYSTEM_OWNER_EMAIL.toLowerCase()) {
           setIsDirectorGoogleAuthorized(true);
-          await ensureOwnerWorkstation(user.uid, user.email).catch(() => {});
         } else {
           const allowed = await checkDirectorEmailAuthorized(lowerEmail);
           setIsDirectorGoogleAuthorized(allowed);

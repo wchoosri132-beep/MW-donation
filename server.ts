@@ -12,19 +12,53 @@ const PORT = Number(process.env.PORT || 3000);
 const ENV_MODE = process.env.MW36_ENV === 'production' ? 'production' : 'staging';
 
 // Derive 32-byte AES-256-GCM vault key and HMAC session key from server env
-// (with deterministic process fallback for local dev preview when env vars are unset)
-const fallbackSeed = crypto
+// (with deterministic fallback bound to Firebase project/database ID so dev, shared,
+// and published Cloud Run URLs all decrypt the same staff password vaults)
+let stableProjectSeed = 'mw36-smart-giving';
+try {
+  const fbCfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(fbCfgPath)) {
+    const fbCfg = JSON.parse(fs.readFileSync(fbCfgPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    stableProjectSeed = `${fbCfg.projectId || ''}:${fbCfg.firestoreDatabaseId || ''}`;
+  }
+} catch {
+  // Keep default seed
+}
+
+const PRIMARY_FALLBACK_KEY = crypto
   .createHash('sha256')
-  .update(`mw36-local-dev-vault:${__dirname}:${process.env.APP_URL || 'local'}`)
+  .update(`mw36-vault-v2:${stableProjectSeed}`)
   .digest();
+
+const LEGACY_APP_URLS = Array.from(
+  new Set(
+    [
+      process.env.APP_URL || '',
+      (process.env.APP_URL || '').replace('://ais-pre-', '://ais-dev-'),
+      (process.env.APP_URL || '').replace('://ais-dev-', '://ais-pre-'),
+      'local',
+    ].filter(Boolean)
+  )
+);
+
+const LEGACY_FALLBACK_KEYS = LEGACY_APP_URLS.map((u) =>
+  crypto.createHash('sha256').update(`mw36-local-dev-vault:${__dirname}:${u}`).digest()
+);
 
 const VAULT_KEY = process.env.MW36_VAULT_SECRET
   ? crypto.createHash('sha256').update(process.env.MW36_VAULT_SECRET).digest()
-  : fallbackSeed;
+  : PRIMARY_FALLBACK_KEY;
+
+const DECRYPT_KEYS = process.env.MW36_VAULT_SECRET
+  ? [VAULT_KEY]
+  : [PRIMARY_FALLBACK_KEY, ...LEGACY_FALLBACK_KEYS];
 
 const SESSION_KEY = process.env.MW36_SESSION_SECRET
   ? crypto.createHash('sha256').update(process.env.MW36_SESSION_SECRET).digest()
-  : crypto.randomBytes(32);
+  : crypto.createHash('sha256').update(`mw36-session-v2:${stableProjectSeed}`).digest();
 
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
@@ -68,10 +102,17 @@ function decryptVault(ciphertext: string): StaffVaultPayload {
   const iv = raw.subarray(0, 12);
   const tag = raw.subarray(12, 28);
   const data = raw.subarray(28);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', VAULT_KEY, iv);
-  decipher.setAuthTag(tag);
-  const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
-  return JSON.parse(decrypted.toString('utf8')) as StaffVaultPayload;
+  for (const key of DECRYPT_KEYS) {
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
+      return JSON.parse(decrypted.toString('utf8')) as StaffVaultPayload;
+    } catch {
+      // Try next compatible key
+    }
+  }
+  throw new Error('Unable to decrypt staff vault');
 }
 
 interface SessionPayload {
@@ -288,8 +329,17 @@ async function start() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('.html')) {
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            }
+          },
+        })
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
