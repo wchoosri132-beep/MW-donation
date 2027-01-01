@@ -1,0 +1,6 @@
+{
+  "name": "MW36 Smart Giving | โรงพยาบาลแม่วาง",
+  "description": "ระบบบริหารจัดการและรายงานยอดบริจาค ครบ 3 รอบ 36 ปี โรงพยาบาลแม่วาง จังหวัดเชียงใหม่ สมทบทุนเสริมโครงสร้างอาคารโรงพยาบาลแม่วาง",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

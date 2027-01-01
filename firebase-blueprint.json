@@ -1,0 +1,418 @@
+{
+  "entities": {
+    "PublicSummary": {
+      "title": "PublicSummary",
+      "description": "Sanitized aggregate donation summary displayed on the public donor wall.",
+      "type": "object",
+      "properties": {
+        "totalSatang": { "type": "integer" },
+        "verifiedCount": { "type": "integer" },
+        "wallCount": { "type": "integer" },
+        "hiddenCount": { "type": "integer" },
+        "categoryCounts": { "type": "object" },
+        "targetSatang": { "type": "integer" },
+        "showTarget": { "type": "boolean" },
+        "latestDate": { "type": "string", "maxLength": 10 },
+        "environment": { "type": "string", "enum": ["staging", "production"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalSatang", "verifiedCount", "wallCount", "hiddenCount", "categoryCounts", "targetSatang", "showTarget", "updatedAt"]
+    },
+    "PublicDonor": {
+      "title": "PublicDonor",
+      "description": "Sanitized public donor wall entry respecting 4-level consent isolation.",
+      "type": "object",
+      "properties": {
+        "donationId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "amountSatang": { "type": "integer" },
+        "category": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "consent": { "type": "string", "enum": ["all", "name", "anon"] },
+        "canOpenCard": { "type": "boolean" },
+        "approvedPhotoMediaIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["donationId", "displayName", "date", "consent", "canOpenCard", "updatedAt"]
+    },
+    "PublicMedia": {
+      "title": "PublicMedia",
+      "description": "Approved public media metadata (posters, logo, skyline, QR images, approved donor photos).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slot": { "type": "string", "enum": ["event", "give", "logo", "skyline", "donation_qr", "public_qr", "donor_photo"] },
+        "ownerId": { "type": "string", "maxLength": 80 },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "sizeBytes": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "verifiedFinance": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slot", "fileName", "mimeType", "sizeBytes", "chunkCount", "active", "updatedByUid", "updatedAt"]
+    },
+    "MediaChunk": {
+      "title": "MediaChunk",
+      "description": "Base64 binary chunk (<= 512KB) of an attachment or media asset.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "integer" },
+        "data": { "type": "string", "maxLength": 750000 }
+      },
+      "required": ["index", "data"]
+    },
+    "WorkstationMember": {
+      "title": "WorkstationMember",
+      "description": "Authorized Firebase Auth workstation/operator record gating internal Firestore access.",
+      "type": "object",
+      "properties": {
+        "authUid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "label": { "type": "string", "maxLength": 120 },
+        "isOwner": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authUid", "email", "isOwner", "active", "createdAt"]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Hospital staff roster account (no secrets stored here).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "legacyId": { "type": "string", "maxLength": 80 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "usernameLower": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["intake", "review", "confirm", "director", "pr"] },
+        "active": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "pending_activation", "disabled"] },
+        "mfaEnabled": { "type": "boolean" },
+        "mfaRequired": { "type": "boolean" },
+        "sessionEpoch": { "type": "integer" },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "usernameLower", "role", "active", "status", "mfaEnabled", "sessionEpoch", "version", "createdAt", "updatedAt"]
+    },
+    "StaffVault": {
+      "title": "StaffVault",
+      "description": "Server-encrypted AES-256-GCM credential vault for staff password scrypt hash and TOTP secret.",
+      "type": "object",
+      "properties": {
+        "staffUid": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vaultCiphertext": { "type": "string", "maxLength": 8192 },
+        "sessionEpoch": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffUid", "vaultCiphertext", "sessionEpoch", "updatedAt"]
+    },
+    "Donation": {
+      "title": "Donation",
+      "description": "Internal financial donation master record stored in integer satang.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "display": { "type": "string", "maxLength": 180 },
+        "amountSatang": { "type": "integer" },
+        "category": { "type": "string", "maxLength": 80 },
+        "kind": { "type": "string", "enum": ["cash", "transfer", "bank", "legacy"] },
+        "source": { "type": "string", "maxLength": 100 },
+        "channel": { "type": "string", "maxLength": 80 },
+        "collector": { "type": "string", "maxLength": 120 },
+        "collectorUid": { "type": "string", "maxLength": 64 },
+        "bank": { "type": "string", "maxLength": 60 },
+        "ref": { "type": "string", "maxLength": 120 },
+        "identity": { "type": "string", "enum": ["known", "anonymous", "unknown"] },
+        "consent": { "type": "string", "enum": ["all", "name", "anon", "none"] },
+        "consentNote": { "type": "string", "maxLength": 500 },
+        "photoConsent": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_review", "reviewed", "verified", "merged", "cancelled"] },
+        "financeStatus": { "type": "string", "enum": ["pending", "handover_pending", "handover_mismatch", "reviewed", "received", "reconciled", "merged", "legacy_confirmed"] },
+        "bankId": { "type": "string", "maxLength": 64 },
+        "handoverId": { "type": "string", "maxLength": 64 },
+        "mergedInto": { "type": "string", "maxLength": 64 },
+        "receipt": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "issue": { "type": "string", "maxLength": 600 },
+        "createdByUid": { "type": "string", "maxLength": 64 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "lastEditorUid": { "type": "string", "maxLength": 64 },
+        "reviewerUid": { "type": "string", "maxLength": 64 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "reviewDate": { "type": "string", "maxLength": 10 },
+        "reviewNote": { "type": "string", "maxLength": 600 },
+        "reviewBankId": { "type": "string", "maxLength": 64 },
+        "reviewHandoverId": { "type": "string", "maxLength": 64 },
+        "confirmedByUid": { "type": "string", "maxLength": 64 },
+        "confirmedByName": { "type": "string", "maxLength": 120 },
+        "verifiedAt": { "type": "string", "maxLength": 40 },
+        "cancelledAt": { "type": "string", "maxLength": 40 },
+        "cardStatus": { "type": "string", "enum": ["", "draft", "approved", "posted"] },
+        "cardRevision": { "type": "integer" },
+        "photos": { "type": "array" },
+        "evidenceIds": { "type": "array" },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "date", "name", "amountSatang", "category", "kind", "identity", "consent", "photoConsent", "status", "financeStatus", "createdByUid", "version", "createdAt", "updatedAt"]
+    },
+    "Handover": {
+      "title": "Handover",
+      "description": "Cash donation handover batch with dual-control count verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "donationIds": { "type": "array" },
+        "collector": { "type": "string", "maxLength": 120 },
+        "collectorUid": { "type": "string", "maxLength": 64 },
+        "submittedBy": { "type": "string", "maxLength": 120 },
+        "submittedByUid": { "type": "string", "maxLength": 64 },
+        "expectedSatang": { "type": "integer" },
+        "actualSatang": { "type": "integer" },
+        "receipt": { "type": "string", "maxLength": 120 },
+        "reviewerUid": { "type": "string", "maxLength": 64 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "checkerUid": { "type": "string", "maxLength": 64 },
+        "checkerName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "mismatch", "checked", "received", "deposited"] },
+        "bankId": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 600 },
+        "receiveNote": { "type": "string", "maxLength": 600 },
+        "receivedDate": { "type": "string", "maxLength": 10 },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "date", "donationIds", "collector", "collectorUid", "expectedSatang", "status", "version", "createdAt", "updatedAt"]
+    },
+    "BankTransaction": {
+      "title": "BankTransaction",
+      "description": "Immutable bank statement/passbook transaction row in integer satang.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bank": { "type": "string", "enum": ["ออมสิน", "กรุงไทย"] },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "amountSatang": { "type": "integer" },
+        "ref": { "type": "string", "maxLength": 120 },
+        "dedupKey": { "type": "string", "maxLength": 200 },
+        "type": { "type": "string", "enum": ["incoming", "cash_deposit", "internal", "other"] },
+        "purpose": { "type": "string", "enum": ["project", "unknown", "other"] },
+        "importId": { "type": "string", "maxLength": 64 },
+        "createdByUid": { "type": "string", "maxLength": 64 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "donationId": { "type": "string", "maxLength": 64 },
+        "reviewId": { "type": "string", "maxLength": 64 },
+        "handoverIds": { "type": "array" },
+        "note": { "type": "string", "maxLength": 600 },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bank", "date", "amountSatang", "type", "purpose", "createdByUid", "version", "createdAt", "updatedAt"]
+    },
+    "StatementImport": {
+      "title": "StatementImport",
+      "description": "CSV bank statement import log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "importedCount": { "type": "integer" },
+        "duplicateCount": { "type": "integer" },
+        "invalidCount": { "type": "integer" },
+        "totalSatang": { "type": "integer" },
+        "importedByUid": { "type": "string", "maxLength": 64 },
+        "importedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fileName", "importedCount", "duplicateCount", "invalidCount", "totalSatang", "importedByUid", "createdAt"]
+    },
+    "ReconciliationMatch": {
+      "title": "ReconciliationMatch",
+      "description": "Confirmed reconciliation link between bank transaction and donation/handover.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bankId": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 160 },
+        "targetType": { "type": "string", "enum": ["donation", "handover"] },
+        "action": { "type": "string", "maxLength": 120 },
+        "reviewerUid": { "type": "string", "maxLength": 64 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "confirmedByUid": { "type": "string", "maxLength": 64 },
+        "confirmedByName": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 600 },
+        "date": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bankId", "targetId", "targetType", "action", "reviewerUid", "date", "createdAt"]
+    },
+    "PrivateAttachment": {
+      "title": "PrivateAttachment",
+      "description": "Restricted financial slip or unapproved donor photo original.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 64 },
+        "type": { "type": "string", "enum": ["evidence", "donor_photo"] },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "sizeBytes": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "checksum": { "type": "string", "maxLength": 128 },
+        "uploadedByUid": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "type", "fileName", "mimeType", "sizeBytes", "chunkCount", "uploadedByUid", "createdAt"]
+    },
+    "Plan": {
+      "title": "Plan",
+      "description": "Director fundraising plan or fund/donor group target.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dimension": { "type": "string", "enum": ["main", "fund", "donor"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "start": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "end": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "goalSatang": { "type": "integer" },
+        "milestones": { "type": "array" },
+        "note": { "type": "string", "maxLength": 400 },
+        "updatedByUid": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dimension", "name", "start", "end", "goalSatang", "milestones", "updatedByUid", "updatedAt"]
+    },
+    "PlanAssignment": {
+      "title": "PlanAssignment",
+      "description": "Unique mapping of a verified donation to at most one plan group per dimension.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "donationId": { "type": "string", "maxLength": 64 },
+        "dimension": { "type": "string", "enum": ["fund", "donor"] },
+        "planId": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "donationId", "dimension", "planId", "updatedByUid", "updatedAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global hospital fundraising display and environment settings.",
+      "type": "object",
+      "properties": {
+        "targetSatang": { "type": "integer" },
+        "showTarget": { "type": "boolean" },
+        "environment": { "type": "string", "enum": ["staging", "production"] },
+        "eventDate": { "type": "string", "maxLength": 10 },
+        "updatedByUid": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetSatang", "showTarget", "environment", "updatedAt"]
+    },
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Append-only immutable audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "maxLength": 64 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "action": { "type": "string", "maxLength": 120 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 120 },
+        "beforeSummary": { "type": "string", "maxLength": 2000 },
+        "afterSummary": { "type": "string", "maxLength": 2000 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorName", "actorRole", "action", "entityType", "entityId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/public_summary/{docId}": {
+      "schema": { "$ref": "#/entities/PublicSummary" },
+      "description": "Public aggregate summary document (docId = current)."
+    },
+    "/public_donors/{donationId}": {
+      "schema": { "$ref": "#/entities/PublicDonor" },
+      "description": "Sanitized public donor wall records."
+    },
+    "/public_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/PublicMedia" },
+      "description": "Approved public posters, logo, skyline, QR images, and approved donor photos."
+    },
+    "/public_media/{mediaId}/chunks/{chunkIndex}": {
+      "schema": { "$ref": "#/entities/MediaChunk" },
+      "description": "Binary base64 chunks of approved public media."
+    },
+    "/workstations/{authUid}": {
+      "schema": { "$ref": "#/entities/WorkstationMember" },
+      "description": "Authorized hospital Firebase Auth accounts permitted to enter the staff portal."
+    },
+    "/staff_users/{staffUid}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Hospital staff accounts grouped by 5 roles (no secrets)."
+    },
+    "/staff_vault/{staffUid}": {
+      "schema": { "$ref": "#/entities/StaffVault" },
+      "description": "Server-encrypted AES-256-GCM credential blobs for staff authentication and MFA."
+    },
+    "/donations/{donationId}": {
+      "schema": { "$ref": "#/entities/Donation" },
+      "description": "Internal donation master records in integer satang."
+    },
+    "/handovers/{handoverId}": {
+      "schema": { "$ref": "#/entities/Handover" },
+      "description": "Cash handover batches."
+    },
+    "/bank_transactions/{bankId}": {
+      "schema": { "$ref": "#/entities/BankTransaction" },
+      "description": "Bank statement and passbook entries."
+    },
+    "/statement_imports/{importId}": {
+      "schema": { "$ref": "#/entities/StatementImport" },
+      "description": "Statement CSV import audit metadata."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/ReconciliationMatch" },
+      "description": "Confirmed reconciliation links."
+    },
+    "/private_attachments/{attId}": {
+      "schema": { "$ref": "#/entities/PrivateAttachment" },
+      "description": "Restricted slips and unapproved donor photo originals."
+    },
+    "/private_attachments/{attId}/chunks/{chunkIndex}": {
+      "schema": { "$ref": "#/entities/MediaChunk" },
+      "description": "Binary chunks for restricted attachments."
+    },
+    "/plans/{planId}": {
+      "schema": { "$ref": "#/entities/Plan" },
+      "description": "Director fundraising plans across main, fund, and donor dimensions."
+    },
+    "/plan_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/PlanAssignment" },
+      "description": "Unique donation-to-plan assignments (id = donationId_dimension)."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Application settings (docId = app)."
+    },
+    "/audit_events/{eventId}": {
+      "schema": { "$ref": "#/entities/AuditEvent" },
+      "description": "Append-only immutable audit trail."
+    }
+  }
+}

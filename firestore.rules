@@ -1,0 +1,600 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny catch-all (Global Safety Net)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Primitive Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedAuth() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isSystemOwner() {
+      return isVerifiedAuth() && request.auth.token.email == 'wchoosri132@gmail.com';
+    }
+
+    function isWorkstation() {
+      return isSystemOwner() || (
+        isVerifiedAuth() &&
+        exists(/databases/$(database)/documents/workstations/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/workstations/$(request.auth.uid)).data.active == true
+      );
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptInt(data, field, minVal) {
+      return !(field in data) || (data[field] is int && data[field] >= minVal);
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidPublicSummary(data) {
+      return data.keys().hasAll([
+        'totalSatang', 'verifiedCount', 'wallCount', 'hiddenCount',
+        'categoryCounts', 'targetSatang', 'showTarget', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'totalSatang', 'verifiedCount', 'wallCount', 'hiddenCount',
+        'categoryCounts', 'targetSatang', 'showTarget', 'latestDate',
+        'environment', 'updatedAt'
+      ]) &&
+      data.totalSatang is int && data.totalSatang >= 0 &&
+      data.verifiedCount is int && data.verifiedCount >= 0 &&
+      data.wallCount is int && data.wallCount >= 0 &&
+      data.hiddenCount is int && data.hiddenCount >= 0 &&
+      data.categoryCounts is map &&
+      data.targetSatang is int && data.targetSatang > 0 &&
+      data.showTarget is bool &&
+      isOptString(data, 'latestDate', 10) &&
+      (!('environment' in data) || data.environment in ['staging', 'production']) &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidPublicDonor(data) {
+      return data.keys().hasAll([
+        'donationId', 'displayName', 'date', 'consent', 'canOpenCard', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'donationId', 'displayName', 'amountSatang', 'category', 'date',
+        'consent', 'canOpenCard', 'approvedPhotoMediaIds', 'updatedAt'
+      ]) &&
+      isValidId(data.donationId) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160 &&
+      isIsoDate(data.date) &&
+      data.consent in ['all', 'name', 'anon'] &&
+      data.canOpenCard is bool &&
+      (data.consent == 'all'
+        ? ('amountSatang' in data && data.amountSatang is int && data.amountSatang > 0 &&
+           'category' in data && data.category is string && data.category.size() <= 80)
+        : !('amountSatang' in data) && !('category' in data)
+      ) &&
+      (!('approvedPhotoMediaIds' in data) || (
+        data.approvedPhotoMediaIds is list &&
+        data.approvedPhotoMediaIds.size() <= 3 &&
+        (data.approvedPhotoMediaIds.size() == 0 || data.approvedPhotoMediaIds[0] is string)
+      )) &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidPublicMedia(data) {
+      return data.keys().hasAll([
+        'id', 'slot', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount', 'active', 'updatedByUid', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'slot', 'ownerId', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount',
+        'active', 'verifiedFinance', 'updatedByUid', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.slot in ['event', 'give', 'logo', 'skyline', 'donation_qr', 'public_qr', 'donor_photo'] &&
+      isOptString(data, 'ownerId', 80) &&
+      data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+      data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+      data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 16000000 &&
+      data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 40 &&
+      data.active is bool &&
+      (!('verifiedFinance' in data) || data.verifiedFinance is bool) &&
+      data.updatedByUid is string && data.updatedByUid.size() <= 80 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidMediaChunk(data) {
+      return data.keys().hasAll(['index', 'data']) &&
+      data.keys().hasOnly(['index', 'data']) &&
+      data.index is int && data.index >= 0 && data.index < 40 &&
+      data.data is string && data.data.size() >= 1 && data.data.size() <= 750000;
+    }
+
+    function isValidWorkstation(data) {
+      return data.keys().hasAll(['authUid', 'email', 'isOwner', 'active', 'createdAt']) &&
+      data.keys().hasOnly(['authUid', 'email', 'label', 'isOwner', 'active', 'createdAt']) &&
+      data.authUid is string && data.authUid.size() <= 128 &&
+      data.email is string && data.email.size() <= 160 &&
+      isOptString(data, 'label', 120) &&
+      data.isOwner is bool &&
+      data.active is bool &&
+      data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidStaffUser(data) {
+      return data.keys().hasAll([
+        'uid', 'username', 'usernameLower', 'role', 'active',
+        'status', 'mfaEnabled', 'sessionEpoch', 'version', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'legacyId', 'username', 'usernameLower', 'role', 'active',
+        'status', 'mfaEnabled', 'mfaRequired', 'sessionEpoch', 'version', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      isOptString(data, 'legacyId', 80) &&
+      data.username is string && data.username.size() >= 1 && data.username.size() <= 80 &&
+      data.usernameLower is string && data.usernameLower.size() >= 1 && data.usernameLower.size() <= 80 &&
+      data.role in ['intake', 'review', 'confirm', 'director', 'pr'] &&
+      data.active is bool &&
+      data.status in ['active', 'pending_activation', 'disabled'] &&
+      data.mfaEnabled is bool &&
+      (!('mfaRequired' in data) || data.mfaRequired is bool) &&
+      data.sessionEpoch is int && data.sessionEpoch >= 1 &&
+      data.version is int && data.version >= 1 &&
+      data.createdAt is string && data.createdAt.size() <= 40 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidStaffVault(data) {
+      return data.keys().hasAll(['staffUid', 'vaultCiphertext', 'sessionEpoch', 'updatedAt']) &&
+      data.keys().hasOnly(['staffUid', 'vaultCiphertext', 'sessionEpoch', 'updatedAt']) &&
+      isValidId(data.staffUid) &&
+      data.vaultCiphertext is string && data.vaultCiphertext.size() >= 1 && data.vaultCiphertext.size() <= 8192 &&
+      data.sessionEpoch is int && data.sessionEpoch >= 1 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidDonation(data) {
+      return data.keys().hasAll([
+        'id', 'date', 'name', 'amountSatang', 'category', 'kind', 'identity',
+        'consent', 'photoConsent', 'status', 'financeStatus', 'createdByUid',
+        'version', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'date', 'name', 'display', 'amountSatang', 'category', 'kind',
+        'source', 'channel', 'collector', 'collectorUid', 'bank', 'ref',
+        'identity', 'consent', 'consentNote', 'photoConsent', 'status',
+        'financeStatus', 'bankId', 'handoverId', 'mergedInto', 'receipt',
+        'note', 'issue', 'createdByUid', 'createdByName', 'lastEditorUid',
+        'reviewerUid', 'reviewerName', 'reviewDate', 'reviewNote',
+        'reviewBankId', 'reviewHandoverId', 'confirmedByUid', 'confirmedByName',
+        'verifiedAt', 'cancelledAt', 'cardStatus', 'cardRevision',
+        'photos', 'evidenceIds', 'version', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isIsoDate(data.date) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+      isOptString(data, 'display', 180) &&
+      data.amountSatang is int && data.amountSatang > 0 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+      data.kind in ['cash', 'transfer', 'bank', 'legacy'] &&
+      isOptString(data, 'source', 100) &&
+      isOptString(data, 'channel', 80) &&
+      isOptString(data, 'collector', 120) &&
+      isOptString(data, 'collectorUid', 64) &&
+      isOptString(data, 'bank', 60) &&
+      isOptString(data, 'ref', 120) &&
+      data.identity in ['known', 'anonymous', 'unknown'] &&
+      data.consent in ['all', 'name', 'anon', 'none'] &&
+      isOptString(data, 'consentNote', 500) &&
+      data.photoConsent is bool &&
+      data.status in ['pending_review', 'reviewed', 'verified', 'merged', 'cancelled'] &&
+      data.financeStatus in ['pending', 'handover_pending', 'handover_mismatch', 'reviewed', 'received', 'reconciled', 'merged', 'legacy_confirmed'] &&
+      isOptString(data, 'bankId', 64) &&
+      isOptString(data, 'handoverId', 64) &&
+      isOptString(data, 'mergedInto', 64) &&
+      isOptString(data, 'receipt', 120) &&
+      isOptString(data, 'note', 1000) &&
+      isOptString(data, 'issue', 600) &&
+      data.createdByUid is string && data.createdByUid.size() <= 64 &&
+      isOptString(data, 'createdByName', 120) &&
+      isOptString(data, 'lastEditorUid', 64) &&
+      isOptString(data, 'reviewerUid', 64) &&
+      isOptString(data, 'reviewerName', 120) &&
+      isOptString(data, 'reviewDate', 10) &&
+      isOptString(data, 'reviewNote', 600) &&
+      isOptString(data, 'reviewBankId', 64) &&
+      isOptString(data, 'reviewHandoverId', 64) &&
+      isOptString(data, 'confirmedByUid', 64) &&
+      isOptString(data, 'confirmedByName', 120) &&
+      isOptString(data, 'verifiedAt', 40) &&
+      isOptString(data, 'cancelledAt', 40) &&
+      (!('cardStatus' in data) || data.cardStatus in ['', 'draft', 'approved', 'posted']) &&
+      isOptInt(data, 'cardRevision', 0) &&
+      (!('photos' in data) || (data.photos is list && data.photos.size() <= 3 && (data.photos.size() == 0 || data.photos[0] is map))) &&
+      (!('evidenceIds' in data) || (data.evidenceIds is list && data.evidenceIds.size() <= 10 && (data.evidenceIds.size() == 0 || data.evidenceIds[0] is map))) &&
+      data.version is int && data.version >= 1 &&
+      data.createdAt is string && data.createdAt.size() <= 40 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidHandover(data) {
+      return data.keys().hasAll([
+        'id', 'date', 'donationIds', 'collector', 'collectorUid',
+        'expectedSatang', 'status', 'version', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'date', 'donationIds', 'collector', 'collectorUid',
+        'submittedBy', 'submittedByUid', 'expectedSatang', 'actualSatang',
+        'receipt', 'reviewerUid', 'reviewerName', 'checkerUid', 'checkerName',
+        'status', 'bankId', 'note', 'receiveNote', 'receivedDate',
+        'version', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isIsoDate(data.date) &&
+      data.donationIds is list && data.donationIds.size() >= 1 && data.donationIds.size() <= 100 &&
+      data.donationIds[0] is string &&
+      data.collector is string && data.collector.size() <= 120 &&
+      data.collectorUid is string && data.collectorUid.size() <= 64 &&
+      isOptString(data, 'submittedBy', 120) &&
+      isOptString(data, 'submittedByUid', 64) &&
+      data.expectedSatang is int && data.expectedSatang > 0 &&
+      isOptInt(data, 'actualSatang', 0) &&
+      isOptString(data, 'receipt', 120) &&
+      isOptString(data, 'reviewerUid', 64) &&
+      isOptString(data, 'reviewerName', 120) &&
+      isOptString(data, 'checkerUid', 64) &&
+      isOptString(data, 'checkerName', 120) &&
+      data.status in ['pending', 'mismatch', 'checked', 'received', 'deposited'] &&
+      isOptString(data, 'bankId', 64) &&
+      isOptString(data, 'note', 600) &&
+      isOptString(data, 'receiveNote', 600) &&
+      isOptString(data, 'receivedDate', 10) &&
+      data.version is int && data.version >= 1 &&
+      data.createdAt is string && data.createdAt.size() <= 40 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidBankTx(data) {
+      return data.keys().hasAll([
+        'id', 'bank', 'date', 'amountSatang', 'type', 'purpose',
+        'createdByUid', 'version', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'bank', 'date', 'amountSatang', 'ref', 'dedupKey',
+        'type', 'purpose', 'importId', 'createdByUid', 'createdByName',
+        'donationId', 'reviewId', 'handoverIds', 'note',
+        'version', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.bank in ['ออมสิน', 'กรุงไทย'] &&
+      isIsoDate(data.date) &&
+      data.amountSatang is int && data.amountSatang > 0 &&
+      isOptString(data, 'ref', 120) &&
+      isOptString(data, 'dedupKey', 200) &&
+      data.type in ['incoming', 'cash_deposit', 'internal', 'other'] &&
+      data.purpose in ['project', 'unknown', 'other'] &&
+      isOptString(data, 'importId', 64) &&
+      data.createdByUid is string && data.createdByUid.size() <= 64 &&
+      isOptString(data, 'createdByName', 120) &&
+      isOptString(data, 'donationId', 64) &&
+      isOptString(data, 'reviewId', 64) &&
+      (!('handoverIds' in data) || (data.handoverIds is list && data.handoverIds.size() <= 50 && (data.handoverIds.size() == 0 || data.handoverIds[0] is string))) &&
+      isOptString(data, 'note', 600) &&
+      data.version is int && data.version >= 1 &&
+      data.createdAt is string && data.createdAt.size() <= 40 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidStatementImport(data) {
+      return data.keys().hasAll([
+        'id', 'fileName', 'importedCount', 'duplicateCount', 'invalidCount',
+        'totalSatang', 'importedByUid', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'fileName', 'importedCount', 'duplicateCount', 'invalidCount',
+        'totalSatang', 'importedByUid', 'importedByName', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.fileName is string && data.fileName.size() <= 180 &&
+      data.importedCount is int && data.importedCount >= 0 &&
+      data.duplicateCount is int && data.duplicateCount >= 0 &&
+      data.invalidCount is int && data.invalidCount >= 0 &&
+      data.totalSatang is int && data.totalSatang >= 0 &&
+      data.importedByUid is string && data.importedByUid.size() <= 64 &&
+      isOptString(data, 'importedByName', 120) &&
+      data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidMatch(data) {
+      return data.keys().hasAll([
+        'id', 'bankId', 'targetId', 'targetType', 'action', 'reviewerUid', 'date', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'bankId', 'targetId', 'targetType', 'action', 'reviewerUid', 'reviewerName',
+        'confirmedByUid', 'confirmedByName', 'note', 'date', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.bankId is string && data.bankId.size() <= 64 &&
+      data.targetId is string && data.targetId.size() <= 160 &&
+      data.targetType in ['donation', 'handover'] &&
+      data.action is string && data.action.size() <= 120 &&
+      data.reviewerUid is string && data.reviewerUid.size() <= 64 &&
+      isOptString(data, 'reviewerName', 120) &&
+      isOptString(data, 'confirmedByUid', 64) &&
+      isOptString(data, 'confirmedByName', 120) &&
+      isOptString(data, 'note', 600) &&
+      isIsoDate(data.date) &&
+      data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidPrivateAttachment(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'type', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount', 'uploadedByUid', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'type', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount', 'checksum', 'uploadedByUid', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.ownerId is string && data.ownerId.size() <= 64 &&
+      data.type in ['evidence', 'donor_photo'] &&
+      data.fileName is string && data.fileName.size() <= 180 &&
+      data.mimeType is string && data.mimeType.size() <= 80 &&
+      data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 26000000 &&
+      data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 60 &&
+      isOptString(data, 'checksum', 128) &&
+      data.uploadedByUid is string && data.uploadedByUid.size() <= 64 &&
+      data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll([
+        'id', 'dimension', 'name', 'start', 'end', 'goalSatang', 'milestones', 'updatedByUid', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'dimension', 'name', 'start', 'end', 'goalSatang', 'milestones', 'note', 'updatedByUid', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.dimension in ['main', 'fund', 'donor'] &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      isIsoDate(data.start) &&
+      isIsoDate(data.end) &&
+      data.goalSatang is int && data.goalSatang > 0 &&
+      data.milestones is list && data.milestones.size() <= 60 &&
+      (data.milestones.size() == 0 || data.milestones[0] is map) &&
+      isOptString(data, 'note', 400) &&
+      data.updatedByUid is string && data.updatedByUid.size() <= 64 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidPlanAssignment(data) {
+      return data.keys().hasAll([
+        'id', 'donationId', 'dimension', 'planId', 'updatedByUid', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'donationId', 'dimension', 'planId', 'updatedByUid', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.donationId) &&
+      data.dimension in ['fund', 'donor'] &&
+      isValidId(data.planId) &&
+      data.updatedByUid is string && data.updatedByUid.size() <= 64 &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['targetSatang', 'showTarget', 'environment', 'updatedAt']) &&
+      data.keys().hasOnly(['targetSatang', 'showTarget', 'environment', 'eventDate', 'updatedByUid', 'updatedAt']) &&
+      data.targetSatang is int && data.targetSatang > 0 &&
+      data.showTarget is bool &&
+      data.environment in ['staging', 'production'] &&
+      isOptString(data, 'eventDate', 10) &&
+      isOptString(data, 'updatedByUid', 64) &&
+      data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidAuditEvent(data) {
+      return data.keys().hasAll([
+        'id', 'actorUid', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'actorUid', 'actorName', 'actorRole', 'action', 'entityType', 'entityId',
+        'beforeSummary', 'afterSummary', 'reason', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.actorUid is string && data.actorUid.size() <= 64 &&
+      data.actorName is string && data.actorName.size() <= 120 &&
+      data.actorRole is string && data.actorRole.size() <= 32 &&
+      data.action is string && data.action.size() <= 120 &&
+      data.entityType is string && data.entityType.size() <= 64 &&
+      data.entityId is string && data.entityId.size() <= 120 &&
+      isOptString(data, 'beforeSummary', 2000) &&
+      isOptString(data, 'afterSummary', 2000) &&
+      isOptString(data, 'reason', 600) &&
+      data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    // =========================================================================
+    // Connection Probe
+    // =========================================================================
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // =========================================================================
+    // PUBLIC READ MODEL
+    // =========================================================================
+    match /public_summary/{docId} {
+      allow get: if docId == 'current';
+      allow create, update: if docId == 'current' && isValidPublicSummary(incoming()) && isWorkstation();
+      allow delete: if docId == 'current' && isSystemOwner();
+    }
+
+    match /public_donors/{donationId} {
+      allow get: if isValidId(donationId) && existing().consent in ['all', 'name', 'anon'];
+      allow list: if resource.data.consent in ['all', 'name', 'anon'];
+      allow create, update: if isValidId(donationId) && isValidPublicDonor(incoming()) && isWorkstation();
+      allow delete: if isValidId(donationId) && isWorkstation();
+    }
+
+    match /public_media/{mediaId} {
+      allow get: if isValidId(mediaId) && (existing().active == true || isWorkstation());
+      allow list: if resource.data.active == true || isWorkstation();
+      allow create, update: if isValidId(mediaId) && isValidPublicMedia(incoming()) && isWorkstation();
+      allow delete: if isValidId(mediaId) && isWorkstation();
+
+      match /chunks/{chunkIndex} {
+        allow get: if isValidId(mediaId) && isValidId(chunkIndex) &&
+          (get(/databases/$(database)/documents/public_media/$(mediaId)).data.active == true || isWorkstation());
+        allow list: if isValidId(mediaId) &&
+          (get(/databases/$(database)/documents/public_media/$(mediaId)).data.active == true || isWorkstation());
+        allow create, update: if isValidId(mediaId) && isValidId(chunkIndex) &&
+          isValidMediaChunk(incoming()) && isWorkstation();
+        allow delete: if isValidId(mediaId) && isValidId(chunkIndex) && isWorkstation();
+      }
+    }
+
+    // =========================================================================
+    // INTERNAL HOSPITAL COLLECTIONS
+    // =========================================================================
+    match /workstations/{authUid} {
+      allow get: if isValidId(authUid) && (isSystemOwner() || (isVerifiedAuth() && request.auth.uid == authUid));
+      allow list: if isSystemOwner();
+      allow create, update: if isValidId(authUid) && isValidWorkstation(incoming()) && isSystemOwner();
+      allow delete: if isValidId(authUid) && isSystemOwner();
+    }
+
+    match /staff_users/{staffUid} {
+      allow get: if isValidId(staffUid) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create: if isValidId(staffUid) && isValidStaffUser(incoming()) && isWorkstation();
+      allow update: if isValidId(staffUid) && isValidStaffUser(incoming()) && isWorkstation() &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(staffUid) && isSystemOwner();
+    }
+
+    match /staff_vault/{staffUid} {
+      allow get: if isValidId(staffUid) && isWorkstation();
+      allow list: if false;
+      allow create, update: if isValidId(staffUid) && isValidStaffVault(incoming()) && isWorkstation();
+      allow delete: if isValidId(staffUid) && isSystemOwner();
+    }
+
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create: if isValidId(donationId) && isValidDonation(incoming()) && isWorkstation();
+      allow update: if isValidId(donationId) && isValidDonation(incoming()) && isWorkstation() &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().version == existing().version + 1;
+      allow delete: if isValidId(donationId) && isSystemOwner();
+    }
+
+    match /handovers/{handoverId} {
+      allow get: if isValidId(handoverId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create: if isValidId(handoverId) && isValidHandover(incoming()) && isWorkstation();
+      allow update: if isValidId(handoverId) && isValidHandover(incoming()) && isWorkstation() &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().version == existing().version + 1;
+      allow delete: if isValidId(handoverId) && isSystemOwner();
+    }
+
+    match /bank_transactions/{bankId} {
+      allow get: if isValidId(bankId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create: if isValidId(bankId) && isValidBankTx(incoming()) && isWorkstation();
+      allow update: if isValidId(bankId) && isValidBankTx(incoming()) && isWorkstation() &&
+        incoming().id == existing().id &&
+        incoming().bank == existing().bank &&
+        incoming().date == existing().date &&
+        incoming().amountSatang == existing().amountSatang &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().version == existing().version + 1;
+      allow delete: if isValidId(bankId) && isSystemOwner();
+    }
+
+    match /statement_imports/{importId} {
+      allow get: if isValidId(importId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create: if isValidId(importId) && isValidStatementImport(incoming()) && isWorkstation();
+      allow update: if false;
+      allow delete: if isValidId(importId) && isSystemOwner();
+    }
+
+    match /matches/{matchId} {
+      allow get: if isValidId(matchId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create: if isValidId(matchId) && isValidMatch(incoming()) && isWorkstation();
+      allow update: if false;
+      allow delete: if isValidId(matchId) && isSystemOwner();
+    }
+
+    match /private_attachments/{attId} {
+      allow get: if isValidId(attId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create: if isValidId(attId) && isValidPrivateAttachment(incoming()) && isWorkstation();
+      allow update: if false;
+      allow delete: if isValidId(attId) && isWorkstation();
+
+      match /chunks/{chunkIndex} {
+        allow get, list: if isValidId(attId) && isWorkstation();
+        allow create: if isValidId(attId) && isValidId(chunkIndex) &&
+          isValidMediaChunk(incoming()) && isWorkstation();
+        allow update: if false;
+        allow delete: if isValidId(attId) && isValidId(chunkIndex) && isWorkstation();
+      }
+    }
+
+    match /plans/{planId} {
+      allow get: if isValidId(planId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create, update: if isValidId(planId) && isValidPlan(incoming()) && isWorkstation();
+      allow delete: if isValidId(planId) && isWorkstation();
+    }
+
+    match /plan_assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create, update: if isValidId(assignmentId) && isValidPlanAssignment(incoming()) && isWorkstation();
+      allow delete: if isValidId(assignmentId) && isWorkstation();
+    }
+
+    match /settings/{docId} {
+      allow get: if docId == 'app' && isWorkstation();
+      allow create, update: if docId == 'app' && isValidSettings(incoming()) && isWorkstation();
+      allow delete: if false;
+    }
+
+    // Append-only immutable audit log
+    match /audit_events/{eventId} {
+      allow get: if isValidId(eventId) && isWorkstation();
+      allow list: if isWorkstation();
+      allow create: if isValidId(eventId) && isValidAuditEvent(incoming()) && isWorkstation();
+      allow update, delete: if false;
+    }
+  }
+}
