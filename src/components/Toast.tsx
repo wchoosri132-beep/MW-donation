@@ -37,7 +37,7 @@ export function ToastStack({
             className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-lg border shadow-lg text-sm ${tone}`}
           >
             <Icon className="w-4 h-4 shrink-0 mt-0.5" />
-            <span className="flex-1 leading-snug">{t.message}</span>
+            <span className="flex-1 leading-snug break-words min-w-0">{t.message}</span>
             <button
               type="button"
               onClick={() => onDismiss(t.id)}

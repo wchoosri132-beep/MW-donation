@@ -14,6 +14,7 @@
         "showTarget": { "type": "boolean" },
         "latestDate": { "type": "string", "maxLength": 10 },
         "environment": { "type": "string", "enum": ["staging", "production"] },
+        "updatedByUid": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["totalSatang", "verifiedCount", "wallCount", "hiddenCount", "categoryCounts", "targetSatang", "showTarget", "updatedAt"]
@@ -31,6 +32,7 @@
         "consent": { "type": "string", "enum": ["all", "name", "anon"] },
         "canOpenCard": { "type": "boolean" },
         "approvedPhotoMediaIds": { "type": "array" },
+        "updatedByUid": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["donationId", "displayName", "date", "consent", "canOpenCard", "updatedAt"]
@@ -77,6 +79,19 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["authUid", "email", "isOwner", "active", "createdAt"]
+    },
+    "DirectorEmail": {
+      "title": "DirectorEmail",
+      "description": "Authorized Google/Gmail addresses permitted to pass the Director/Admin Google gate.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "label": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "addedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "active", "addedByEmail", "createdAt"]
     },
     "StaffUser": {
       "title": "StaffUser",
@@ -159,6 +174,7 @@
         "photos": { "type": "array" },
         "evidenceIds": { "type": "array" },
         "version": { "type": "integer" },
+        "updatedByUid": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -189,6 +205,7 @@
         "receiveNote": { "type": "string", "maxLength": 600 },
         "receivedDate": { "type": "string", "maxLength": 10 },
         "version": { "type": "integer" },
+        "updatedByUid": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -215,6 +232,7 @@
         "handoverIds": { "type": "array" },
         "note": { "type": "string", "maxLength": 600 },
         "version": { "type": "integer" },
+        "updatedByUid": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -360,7 +378,11 @@
     },
     "/workstations/{authUid}": {
       "schema": { "$ref": "#/entities/WorkstationMember" },
-      "description": "Authorized hospital Firebase Auth accounts permitted to enter the staff portal."
+      "description": "Legacy workstation records."
+    },
+    "/director_emails/{emailId}": {
+      "schema": { "$ref": "#/entities/DirectorEmail" },
+      "description": "Authorized Google/Gmail addresses permitted for Director/Admin login."
     },
     "/staff_users/{staffUid}": {
       "schema": { "$ref": "#/entities/StaffUser" },

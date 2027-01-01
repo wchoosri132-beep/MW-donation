@@ -53,6 +53,7 @@ import type {
   BankTxType,
   CardStatus,
   ConsentLevel,
+  DirectorEmail,
   Donation,
   DonationKind,
   Handover,
@@ -134,7 +135,10 @@ export async function getAppSettings(): Promise<AppSettings> {
  * Rebuilds the isolated Public Read Model (`public_summary/current` + `public_donors/*`)
  * so unauthenticated public browsers NEVER touch internal donations or private PII.
  */
-export async function syncPublicReadModel(affectedDonationIds?: string[]): Promise<PublicSummary> {
+export async function syncPublicReadModel(
+  affectedDonationIds?: string[],
+  actorUid?: string
+): Promise<PublicSummary> {
   const nowIso = new Date().toISOString();
   try {
     const [donSnap, settings] = await Promise.all([
@@ -142,7 +146,7 @@ export async function syncPublicReadModel(affectedDonationIds?: string[]): Promi
       getAppSettings(),
     ]);
     const allDonations = donSnap.docs.map((d) => d.data() as Donation);
-    const summary = computePublicSummary(allDonations, settings, nowIso);
+    const summary = computePublicSummary(allDonations, settings, nowIso, actorUid);
 
     const batch = writeBatch(db);
     batch.set(doc(db, 'public_summary', 'current'), summary);
@@ -152,7 +156,7 @@ export async function syncPublicReadModel(affectedDonationIds?: string[]): Promi
       : allDonations;
 
     for (const d of targets) {
-      const pub = buildPublicDonorRecord(d, nowIso);
+      const pub = buildPublicDonorRecord(d, nowIso, actorUid);
       const ref = doc(db, 'public_donors', d.id);
       if (pub) {
         batch.set(ref, pub);
@@ -216,9 +220,82 @@ export async function ensureOwnerWorkstation(authUid: string, email: string): Pr
         createdAt: new Date().toISOString(),
       });
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `workstations/${authUid}`);
+  } catch {
+    // Non-critical legacy record
   }
+}
+
+export async function checkDirectorEmailAuthorized(email: string): Promise<boolean> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  try {
+    const snap = await getDoc(doc(db, 'director_emails', normalized));
+    return snap.exists() && (snap.data() as DirectorEmail).active === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function listDirectorEmails(): Promise<DirectorEmail[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'director_emails'), limit(100)));
+    return snap.docs
+      .map((d) => d.data() as DirectorEmail)
+      .sort((a, b) => a.email.localeCompare(b.email));
+  } catch {
+    return [];
+  }
+}
+
+export async function addDirectorEmail(params: {
+  actor: StaffActor;
+  addedByEmail: string;
+  email: string;
+  label?: string;
+}): Promise<DirectorEmail> {
+  const normalized = params.email.trim().toLowerCase();
+  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(normalized) || normalized.length > 160) {
+    throw new Error('รูปแบบอีเมล Gmail / Google ไม่ถูกต้อง');
+  }
+  const entry: DirectorEmail = {
+    email: normalized,
+    ...(params.label?.trim() ? { label: params.label.trim().slice(0, 120) } : {}),
+    active: true,
+    addedByEmail: params.addedByEmail.trim().toLowerCase(),
+    createdAt: new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, 'director_emails', normalized), entry);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `director_emails/${normalized}`);
+  }
+  await appendAuditEvent({
+    actor: params.actor,
+    action: 'add_director_email',
+    entityType: 'director_email',
+    entityId: normalized,
+    afterSummary: `อนุญาตอีเมลผู้บริหาร ${normalized}`,
+  });
+  return entry;
+}
+
+export async function removeDirectorEmail(params: {
+  actor: StaffActor;
+  email: string;
+}): Promise<void> {
+  const normalized = params.email.trim().toLowerCase();
+  try {
+    await deleteDoc(doc(db, 'director_emails', normalized));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `director_emails/${normalized}`);
+  }
+  await appendAuditEvent({
+    actor: params.actor,
+    action: 'remove_director_email',
+    entityType: 'director_email',
+    entityId: normalized,
+    afterSummary: `เพิกถอนอีเมลผู้บริหาร ${normalized}`,
+  });
 }
 
 export async function listStaffUsers(): Promise<StaffUser[]> {
@@ -519,39 +596,69 @@ export async function activatePendingAccount(params: {
 }
 
 // ============================================================================
-// Internal Operational Fetches (Workstation-Authenticated)
+// Internal Operational Fetches (Role-Scoped for Performance & Security)
 // ============================================================================
-export async function fetchAllInternalData() {
+export async function fetchAllInternalData(role: StaffRole) {
   try {
-    const [donSnap, hoSnap, bankSnap, matchSnap, planSnap, assignSnap, auditSnap, settings, mediaSnap] =
-      await Promise.all([
-        getDocs(query(collection(db, 'donations'), limit(1500))),
-        getDocs(query(collection(db, 'handovers'), limit(500))),
-        getDocs(query(collection(db, 'bank_transactions'), limit(1500))),
-        getDocs(query(collection(db, 'matches'), limit(500))),
-        getDocs(query(collection(db, 'plans'), limit(200))),
-        getDocs(query(collection(db, 'plan_assignments'), limit(1500))),
-        getDocs(query(collection(db, 'audit_events'), orderBy('createdAt', 'desc'), limit(200))),
-        getAppSettings(),
-        getDocs(query(collection(db, 'public_media'), limit(100))),
-      ]);
+    const isDirector = role === 'director';
+    const needsHandovers = ['intake', 'review', 'confirm', 'director'].includes(role);
+    const needsBankTx = ['review', 'confirm', 'director'].includes(role);
+    const needsMedia = ['pr', 'director'].includes(role);
+
+    const [
+      donSnap,
+      hoSnap,
+      bankSnap,
+      matchSnap,
+      planSnap,
+      assignSnap,
+      auditSnap,
+      settings,
+      mediaSnap,
+      directorEmails,
+    ] = await Promise.all([
+      getDocs(query(collection(db, 'donations'), limit(1500))),
+      needsHandovers ? getDocs(query(collection(db, 'handovers'), limit(500))) : Promise.resolve(null),
+      needsBankTx ? getDocs(query(collection(db, 'bank_transactions'), limit(1500))) : Promise.resolve(null),
+      isDirector ? getDocs(query(collection(db, 'matches'), limit(500))) : Promise.resolve(null),
+      isDirector ? getDocs(query(collection(db, 'plans'), limit(200))) : Promise.resolve(null),
+      isDirector ? getDocs(query(collection(db, 'plan_assignments'), limit(1500))) : Promise.resolve(null),
+      isDirector
+        ? getDocs(query(collection(db, 'audit_events'), orderBy('createdAt', 'desc'), limit(200)))
+        : Promise.resolve(null),
+      getAppSettings(),
+      needsMedia
+        ? getDocs(
+            isDirector
+              ? query(collection(db, 'public_media'), limit(100))
+              : query(collection(db, 'public_media'), where('active', '==', true), limit(100))
+          )
+        : Promise.resolve(null),
+      isDirector ? listDirectorEmails() : Promise.resolve([]),
+    ]);
 
     const donations = donSnap.docs
       .map((d) => d.data() as Donation)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const handovers = hoSnap.docs
-      .map((d) => d.data() as Handover)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const bankTx = bankSnap.docs
-      .map((d) => d.data() as BankTransaction)
-      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
-    const matches = matchSnap.docs
-      .map((d) => d.data() as ReconciliationMatch)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const plans = planSnap.docs.map((d) => d.data() as Plan);
-    const assignments = assignSnap.docs.map((d) => d.data() as PlanAssignment);
-    const auditEvents = auditSnap.docs.map((d) => d.data() as AuditEvent);
-    const publicMedia = mediaSnap.docs.map((d) => d.data() as PublicMedia);
+    const handovers = hoSnap
+      ? hoSnap.docs
+          .map((d) => d.data() as Handover)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
+    const bankTx = bankSnap
+      ? bankSnap.docs
+          .map((d) => d.data() as BankTransaction)
+          .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
+      : [];
+    const matches = matchSnap
+      ? matchSnap.docs
+          .map((d) => d.data() as ReconciliationMatch)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
+    const plans = planSnap ? planSnap.docs.map((d) => d.data() as Plan) : [];
+    const assignments = assignSnap ? assignSnap.docs.map((d) => d.data() as PlanAssignment) : [];
+    const auditEvents = auditSnap ? auditSnap.docs.map((d) => d.data() as AuditEvent) : [];
+    const publicMedia = mediaSnap ? mediaSnap.docs.map((d) => d.data() as PublicMedia) : [];
 
     return {
       donations,
@@ -563,6 +670,7 @@ export async function fetchAllInternalData() {
       auditEvents,
       settings,
       publicMedia,
+      directorEmails,
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'donations');
@@ -674,6 +782,7 @@ export async function saveIntakeDonation(params: {
         lastEditorUid: params.actor.uid,
         evidenceIds: [...(prev.evidenceIds || []), ...uploadedEvidence].slice(0, 10),
         version: prev.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       };
       tx.set(ref, updated);
@@ -733,6 +842,7 @@ export async function saveIntakeDonation(params: {
     photos: [],
     evidenceIds: uploadedEvidence,
     version: 1,
+    updatedByUid: params.actor.uid,
     createdAt: now,
     updatedAt: now,
   };
@@ -809,6 +919,7 @@ export async function createCashHandoverBatch(params: {
       receiveNote: '',
       receivedDate: '',
       version: 1,
+      updatedByUid: params.actor.uid,
       createdAt: now,
       updatedAt: now,
     };
@@ -820,6 +931,7 @@ export async function createCashHandoverBatch(params: {
         handoverId,
         financeStatus: 'handover_pending',
         version: d.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
     }
@@ -900,6 +1012,7 @@ export async function reviewCashDonationOrHandover(params: {
           reviewerUid: params.actor.uid,
           reviewerName: params.actor.username,
           version: handover.version + 1,
+          updatedByUid: params.actor.uid,
           updatedAt: now,
         });
       }
@@ -909,6 +1022,7 @@ export async function reviewCashDonationOrHandover(params: {
           financeStatus: 'handover_mismatch',
           issue: mismatchMsg,
           version: d.version + 1,
+          updatedByUid: params.actor.uid,
           updatedAt: now,
         });
       }
@@ -942,6 +1056,7 @@ export async function reviewCashDonationOrHandover(params: {
         receiveNote: params.note.trim(),
         receivedDate: '',
         version: 1,
+        updatedByUid: params.actor.uid,
         createdAt: now,
         updatedAt: now,
       };
@@ -957,6 +1072,7 @@ export async function reviewCashDonationOrHandover(params: {
         receiveNote: params.note.trim(),
         status: 'checked',
         version: handover.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
     }
@@ -976,6 +1092,7 @@ export async function reviewCashDonationOrHandover(params: {
         reviewBankId: '',
         issue: '',
         version: d.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
     }
@@ -1038,6 +1155,7 @@ export async function createManualBankTransaction(params: {
     handoverIds: [],
     note: params.note.trim(),
     version: 1,
+    updatedByUid: params.actor.uid,
     createdAt: now,
     updatedAt: now,
   };
@@ -1079,6 +1197,7 @@ export async function updateBankClassification(params: {
       purpose: params.purpose,
       note: params.note.trim(),
       version: b.version + 1,
+      updatedByUid: params.actor.uid,
       updatedAt: now,
     });
   });
@@ -1139,6 +1258,7 @@ export async function commitBankStatementImport(params: {
       handoverIds: [],
       note: row.note,
       version: 1,
+      updatedByUid: params.actor.uid,
       createdAt: now,
       updatedAt: now,
     };
@@ -1218,6 +1338,7 @@ export async function reviewTransferDonation(params: {
         handoverIds: [],
         note: params.note.trim(),
         version: 1,
+        updatedByUid: params.actor.uid,
         createdAt: now,
         updatedAt: now,
       };
@@ -1247,6 +1368,7 @@ export async function reviewTransferDonation(params: {
         ...b,
         reviewId: d.id,
         version: b.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
     }
@@ -1263,6 +1385,7 @@ export async function reviewTransferDonation(params: {
       reviewHandoverId: '',
       issue: '',
       version: d.version + 1,
+      updatedByUid: params.actor.uid,
       updatedAt: now,
     });
   });
@@ -1348,6 +1471,7 @@ export async function reviewUnknownBankIncome(params: {
         photos: [],
         evidenceIds: [],
         version: 1,
+        updatedByUid: params.actor.uid,
         createdAt: now,
         updatedAt: now,
       };
@@ -1373,6 +1497,7 @@ export async function reviewUnknownBankIncome(params: {
         reviewHandoverId: '',
         issue: '',
         version: d.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
     }
@@ -1381,6 +1506,7 @@ export async function reviewUnknownBankIncome(params: {
       ...b,
       reviewId: targetDonationId,
       version: b.version + 1,
+      updatedByUid: params.actor.uid,
       updatedAt: now,
     });
   });
@@ -1446,6 +1572,7 @@ export async function reconcileCashDeposit(params: {
       handoverIds: handovers.map((h) => h.id),
       purpose: 'project',
       version: b.version + 1,
+      updatedByUid: params.actor.uid,
       updatedAt: now,
     });
 
@@ -1455,6 +1582,7 @@ export async function reconcileCashDeposit(params: {
         status: 'deposited',
         bankId: b.id,
         version: h.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
     }
@@ -1465,6 +1593,7 @@ export async function reconcileCashDeposit(params: {
         bankId: b.id,
         financeStatus: 'reconciled',
         version: d.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
     }
@@ -1541,6 +1670,7 @@ export async function confirmReviewedDonation(params: {
         checkerName: params.actor.username,
         receivedDate: today,
         version: h.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
 
@@ -1555,6 +1685,7 @@ export async function confirmReviewedDonation(params: {
           verifiedAt: now,
           reviewHandoverId: '',
           version: d.version + 1,
+          updatedByUid: params.actor.uid,
           updatedAt: now,
         });
         affectedIds.push(d.id);
@@ -1597,6 +1728,7 @@ export async function confirmReviewedDonation(params: {
         confirmedByUid: params.actor.uid,
         confirmedByName: params.actor.username,
         version: master.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
 
@@ -1609,6 +1741,7 @@ export async function confirmReviewedDonation(params: {
         confirmedByUid: params.actor.uid,
         confirmedByName: params.actor.username,
         version: primary.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
 
@@ -1617,6 +1750,7 @@ export async function confirmReviewedDonation(params: {
         reviewId: '',
         purpose: 'project',
         version: b.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
 
@@ -1648,6 +1782,7 @@ export async function confirmReviewedDonation(params: {
         confirmedByName: params.actor.username,
         verifiedAt: now,
         version: primary.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
 
@@ -1657,6 +1792,7 @@ export async function confirmReviewedDonation(params: {
         reviewId: '',
         purpose: 'project',
         version: b.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
 
@@ -1679,7 +1815,7 @@ export async function confirmReviewedDonation(params: {
     }
   });
 
-  await syncPublicReadModel(affectedIds);
+  await syncPublicReadModel(affectedIds, params.actor.uid);
 
   await appendAuditEvent({
     actor: params.actor,
@@ -1727,6 +1863,7 @@ export async function returnReviewedDonation(params: {
           ...h,
           status: 'pending',
           version: h.version + 1,
+          updatedByUid: params.actor.uid,
           updatedAt: now,
         });
       }
@@ -1742,6 +1879,7 @@ export async function returnReviewedDonation(params: {
             ...b,
             reviewId: '',
             version: b.version + 1,
+            updatedByUid: params.actor.uid,
             updatedAt: now,
           });
         }
@@ -1759,6 +1897,7 @@ export async function returnReviewedDonation(params: {
         reviewHandoverId: '',
         ...(isSyntheticBank ? { cancelledAt: now } : {}),
         version: d.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
     }
@@ -1898,11 +2037,12 @@ export async function directorCorrectDonation(params: {
       cardRevision: (orig.cardRevision || 0) + 1,
       lastEditorUid: params.actor.uid,
       version: orig.version + 1,
+      updatedByUid: params.actor.uid,
       updatedAt: now,
     };
 
     if (nameOrConsentChanged) {
-      updatedPrimary.photos = (orig.photos || []).map((p) => ({ ...p, publicMediaId: undefined }));
+      updatedPrimary.photos = (orig.photos || []).map(({ publicMediaId: _drop, ...rest }) => rest);
     }
 
     afterSummary = `name=${updatedPrimary.name}, amount=${updatedPrimary.amountSatang}, date=${updatedPrimary.date}, kind=${updatedPrimary.kind}, consent=${updatedPrimary.consent}, reopened=${reopened}`;
@@ -1926,6 +2066,7 @@ export async function directorCorrectDonation(params: {
             donationId: freshB.donationId === x.id ? '' : freshB.donationId,
             reviewId: freshB.reviewId === x.id ? '' : freshB.reviewId,
             version: freshB.version + 1,
+            updatedByUid: params.actor.uid,
             updatedAt: now,
           });
         }
@@ -1950,6 +2091,7 @@ export async function directorCorrectDonation(params: {
         issue: `แก้ไขโดยผู้บริหาร · ${params.reason.trim()}`,
         lastEditorUid: params.actor.uid,
         version: x.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
       affectedIds.push(x.id);
@@ -1960,10 +2102,10 @@ export async function directorCorrectDonation(params: {
         (acc, x) => acc + (x.id === orig.id ? amountSatang : x.amountSatang),
         0
       );
+      const { actualSatang: _dropActual, ...handoverWithoutActual } = handover;
       tx.set(doc(db, 'handovers', handover.id), {
-        ...handover,
+        ...handoverWithoutActual,
         expectedSatang: newExpected,
-        actualSatang: undefined,
         receipt: '',
         checkerUid: '',
         checkerName: '',
@@ -1971,6 +2113,7 @@ export async function directorCorrectDonation(params: {
         bankId: '',
         status: 'pending',
         version: handover.version + 1,
+        updatedByUid: params.actor.uid,
         updatedAt: now,
       });
 
@@ -1983,6 +2126,7 @@ export async function directorCorrectDonation(params: {
             ...freshB,
             handoverIds: [],
             version: freshB.version + 1,
+            updatedByUid: params.actor.uid,
             updatedAt: now,
           });
         }
@@ -1993,6 +2137,7 @@ export async function directorCorrectDonation(params: {
           status: 'received',
           bankId: '',
           version: oh.version + 1,
+          updatedByUid: params.actor.uid,
           updatedAt: now,
         });
       }
@@ -2002,6 +2147,7 @@ export async function directorCorrectDonation(params: {
           bankId: '',
           financeStatus: 'received',
           version: od.version + 1,
+          updatedByUid: params.actor.uid,
           updatedAt: now,
         });
       }
@@ -2013,7 +2159,7 @@ export async function directorCorrectDonation(params: {
     await deletePublicMediaAsset(mid);
   }
 
-  await syncPublicReadModel(affectedIds);
+  await syncPublicReadModel(affectedIds, params.actor.uid);
 
   await appendAuditEvent({
     actor: params.actor,
@@ -2047,7 +2193,7 @@ export async function saveAppSettings(params: {
     updatedAt: new Date().toISOString(),
   };
   await setDoc(doc(db, 'settings', 'app'), next);
-  await syncPublicReadModel([]);
+  await syncPublicReadModel([], params.actor.uid);
   await appendAuditEvent({
     actor: params.actor,
     action: 'update_settings',
@@ -2199,7 +2345,8 @@ export async function updateDonorPhotoConsent(params: {
     const updatedPhotos = (d.photos || []).map((p) => {
       if (!params.photoConsent && p.publicMediaId) {
         mediaToDelete.push(p.publicMediaId);
-        return { ...p, publicMediaId: undefined };
+        const { publicMediaId: _drop, ...rest } = p;
+        return rest;
       }
       return p;
     });
@@ -2210,6 +2357,7 @@ export async function updateDonorPhotoConsent(params: {
       cardStatus: d.cardStatus ? 'draft' : '',
       photos: updatedPhotos,
       version: d.version + 1,
+      updatedByUid: params.actor.uid,
       updatedAt: now,
     });
   });
@@ -2219,7 +2367,7 @@ export async function updateDonorPhotoConsent(params: {
     await deletePublicMediaAsset(mid);
   }
 
-  await syncPublicReadModel([params.donationId]);
+  await syncPublicReadModel([params.donationId], params.actor.uid);
   await appendAuditEvent({
     actor: params.actor,
     action: params.photoConsent ? 'grant_photo_consent' : 'revoke_photo_consent',
@@ -2273,10 +2421,11 @@ export async function uploadPrDonorPhotos(params: {
     photos: newPhotos,
     cardStatus: 'draft',
     version: d.version + 1,
+    updatedByUid: params.actor.uid,
     updatedAt: new Date().toISOString(),
   });
 
-  await syncPublicReadModel([d.id]);
+  await syncPublicReadModel([d.id], params.actor.uid);
   await appendAuditEvent({
     actor: params.actor,
     action: 'pr_upload_donor_photos',
@@ -2304,10 +2453,11 @@ export async function clearPrDonorPhotos(params: {
     photos: [],
     cardStatus: d.cardStatus ? 'draft' : '',
     version: d.version + 1,
+    updatedByUid: params.actor.uid,
     updatedAt: new Date().toISOString(),
   });
 
-  await syncPublicReadModel([d.id]);
+  await syncPublicReadModel([d.id], params.actor.uid);
   await appendAuditEvent({
     actor: params.actor,
     action: 'pr_clear_donor_photos',
@@ -2357,10 +2507,11 @@ export async function transitionPrCardStatus(params: {
     cardStatus: params.nextStatus,
     cardRevision: (d.cardRevision || 0) + 1,
     version: d.version + 1,
+    updatedByUid: params.actor.uid,
     updatedAt: new Date().toISOString(),
   });
 
-  await syncPublicReadModel([d.id]);
+  await syncPublicReadModel([d.id], params.actor.uid);
   await appendAuditEvent({
     actor: params.actor,
     action: `pr_card_${params.nextStatus || 'reset'}`,
@@ -2985,7 +3136,7 @@ export async function seedStagingSyntheticData(actor: StaffActor): Promise<{
   });
 
   await batch.commit();
-  await syncPublicReadModel();
+  await syncPublicReadModel(undefined, actor.uid);
 
   await appendAuditEvent({
     actor,
@@ -3023,7 +3174,7 @@ export async function clearStagingSyntheticData(actor: StaffActor): Promise<void
     if (!snap.empty) await batch.commit();
   }
 
-  await syncPublicReadModel();
+  await syncPublicReadModel(undefined, actor.uid);
   await appendAuditEvent({
     actor,
     action: 'clear_staging_data',

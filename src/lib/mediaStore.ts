@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   orderBy,
   query,
   writeBatch,
@@ -181,7 +182,7 @@ export async function downloadPrivateAttachmentBlob(attId: string): Promise<{ bl
     if (!metaSnap.exists()) throw new Error('ไม่พบไฟล์แนบในระบบ');
     const meta = metaSnap.data() as { fileName: string; mimeType: string; chunkCount: number };
     const chunkSnaps = await getDocs(
-      query(collection(db, 'private_attachments', attId, 'chunks'), orderBy('index', 'asc'))
+      query(collection(db, 'private_attachments', attId, 'chunks'), orderBy('index', 'asc'), limit(60))
     );
     const fullB64 = chunkSnaps.docs.map((d) => String(d.data().data || '')).join('');
     return {

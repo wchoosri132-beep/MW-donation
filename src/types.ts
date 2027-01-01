@@ -107,6 +107,7 @@ export interface Donation {
   photos: DonorPhotoMeta[];
   evidenceIds: EvidenceMeta[];
   version: number;
+  updatedByUid?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -132,6 +133,7 @@ export interface Handover {
   receiveNote: string;
   receivedDate: string;
   version: number;
+  updatedByUid?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -153,6 +155,7 @@ export interface BankTransaction {
   handoverIds: string[];
   note: string;
   version: number;
+  updatedByUid?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -230,6 +233,7 @@ export interface PublicSummary {
   showTarget: boolean;
   latestDate: string;
   environment: 'staging' | 'production';
+  updatedByUid?: string;
   updatedAt: string;
 }
 
@@ -242,7 +246,16 @@ export interface PublicDonor {
   consent: 'all' | 'name' | 'anon';
   canOpenCard: boolean;
   approvedPhotoMediaIds?: string[];
+  updatedByUid?: string;
   updatedAt: string;
+}
+
+export interface DirectorEmail {
+  email: string;
+  label?: string;
+  active: boolean;
+  addedByEmail: string;
+  createdAt: string;
 }
 
 export interface PublicMedia {

@@ -213,7 +213,11 @@ export function getPublicDisplayName(d: Pick<Donation, 'consent' | 'display' | '
   return (d.display || d.name || '').trim() || 'ผู้มีจิตศรัทธา';
 }
 
-export function buildPublicDonorRecord(d: Donation, nowIso: string): PublicDonor | null {
+export function buildPublicDonorRecord(
+  d: Donation,
+  nowIso: string,
+  updatedByUid?: string
+): PublicDonor | null {
   if (!isVerifiedCounted(d)) return null;
   const c = normalizeConsent(d.consent);
   if (c === 'none') return null;
@@ -224,6 +228,7 @@ export function buildPublicDonorRecord(d: Donation, nowIso: string): PublicDonor
     date: d.date,
     consent: c,
     canOpenCard: c === 'all' || c === 'name',
+    ...(updatedByUid ? { updatedByUid } : {}),
     updatedAt: nowIso,
   };
 
@@ -253,7 +258,8 @@ export function buildPublicDonorRecord(d: Donation, nowIso: string): PublicDonor
 export function computePublicSummary(
   donations: Donation[],
   settings: AppSettings,
-  nowIso: string
+  nowIso: string,
+  updatedByUid?: string
 ): PublicSummary {
   const verifiedList = donations.filter(isVerifiedCounted);
   let totalSatang = 0;
@@ -280,6 +286,7 @@ export function computePublicSummary(
     showTarget: settings.showTarget,
     latestDate,
     environment: settings.environment,
+    ...(updatedByUid ? { updatedByUid } : {}),
     updatedAt: nowIso,
   };
 }

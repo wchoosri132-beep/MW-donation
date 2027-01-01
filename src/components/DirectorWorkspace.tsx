@@ -11,6 +11,7 @@ import {
   History,
   UserPlus,
   Search,
+  Mail,
 } from 'lucide-react';
 import {
   BANKS,
@@ -18,6 +19,7 @@ import {
   CONSENT_LABELS,
   ROLE_ALLOWLIST,
   ROLE_LABELS,
+  SYSTEM_OWNER_EMAIL,
   buildRosterExport,
   doesCorrectionRequireReopen,
   escapeCsvCell,
@@ -31,10 +33,12 @@ import {
   type RosterValidationResult,
 } from '../lib/domain';
 import {
+  addDirectorEmail,
   clearStagingSyntheticData,
   createOrBootstrapStaffUser,
   directorCorrectDonation,
   importApprovedRosterUsers,
+  removeDirectorEmail,
   resetStaffPassword,
   saveAppSettings,
   seedStagingSyntheticData,
@@ -49,6 +53,7 @@ import type {
   AuditEvent,
   BankTransaction,
   ConsentLevel,
+  DirectorEmail,
   Donation,
   DonationKind,
   Handover,
@@ -61,6 +66,7 @@ import type {
 
 interface DirectorWorkspaceProps {
   actor: StaffActor;
+  firebaseUserEmail: string;
   donations: Donation[];
   handovers: Handover[];
   bankTx: BankTransaction[];
@@ -69,6 +75,7 @@ interface DirectorWorkspaceProps {
   assignments: PlanAssignment[];
   auditEvents: AuditEvent[];
   staffUsers: StaffUser[];
+  directorEmails: DirectorEmail[];
   settings: AppSettings;
   onRefresh: () => Promise<void>;
   onRefreshUsers: () => Promise<void>;
@@ -77,6 +84,7 @@ interface DirectorWorkspaceProps {
 
 export function DirectorWorkspace({
   actor,
+  firebaseUserEmail,
   donations,
   handovers,
   bankTx,
@@ -85,6 +93,7 @@ export function DirectorWorkspace({
   assignments,
   auditEvents,
   staffUsers,
+  directorEmails,
   settings,
   onRefresh,
   onRefreshUsers,
@@ -93,6 +102,11 @@ export function DirectorWorkspace({
   const [tab, setTab] = useState<'overview' | 'ledger' | 'manage' | 'settings'>('overview');
   const [ledgerQuery, setLedgerQuery] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // Director Gmail allowlist inputs
+  const [newDirectorEmail, setNewDirectorEmail] = useState('');
+  const [newDirectorLabel, setNewDirectorLabel] = useState('');
+  const isSystemOwner = firebaseUserEmail.trim().toLowerCase() === SYSTEM_OWNER_EMAIL.toLowerCase();
 
   // Director Edit-Any-Status Modal
   const [editDonation, setEditDonation] = useState<Donation | null>(null);
@@ -271,6 +285,41 @@ export function DirectorWorkspace({
       onToast('info', `${u.active ? 'ปิดการใช้งาน' : 'เปิดการใช้งาน'} "${u.username}" แล้ว`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนสถานะผู้ใช้ได้');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddDirectorEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newDirectorEmail.trim()) return;
+    setBusy(true);
+    try {
+      const added = await addDirectorEmail({
+        actor,
+        addedByEmail: firebaseUserEmail,
+        email: newDirectorEmail,
+        label: newDirectorLabel,
+      });
+      setNewDirectorEmail('');
+      setNewDirectorLabel('');
+      await onRefresh();
+      onToast('success', `เพิ่มบัญชี Gmail ผู้บริหาร "${added.email}" เรียบร้อยแล้ว`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'ไม่สามารถเพิ่มอีเมลผู้บริหารได้');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveDirectorEmail = async (email: string) => {
+    setBusy(true);
+    try {
+      await removeDirectorEmail({ actor, email });
+      await onRefresh();
+      onToast('info', `เพิกถอนสิทธิ์ Gmail "${email}" แล้ว`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'ไม่สามารถเพิกถอนอีเมลได้');
     } finally {
       setBusy(false);
     }
@@ -624,120 +673,202 @@ export function DirectorWorkspace({
         </section>
       )}
 
-      {/* TAB 3: User & Role Management + Roster JSON Import/Export */}
+      {/* TAB 3: User & Role Management + Director Gmail Allowlist */}
       {tab === 'manage' && (
-        <section className="bg-white rounded-xl border border-[#dce5de] overflow-hidden">
-          <div className="px-4 py-3 border-b border-[#dce5de] bg-[#fbfcfb] flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-[#14533c] flex items-center gap-1.5">
-                <Users className="w-4 h-4" />
-                จัดการบัญชีเจ้าหน้าที่ทั้ง 5 บทบาท
-              </h3>
-              <p className="text-xs text-[#5a6c60]">
-                รหัสผ่านถูกเข้ารหัสฝั่งเซิร์ฟเวอร์ (scrypt + AES-256-GCM) ไม่เก็บรหัสผ่านในไฟล์นำเข้า/ส่งออก
-              </p>
+        <div className="space-y-4">
+          <section className="bg-white rounded-xl border border-[#dce5de] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#dce5de] bg-[#fbfcfb] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#14533c] flex items-center gap-1.5">
+                  <Users className="w-4 h-4" />
+                  จัดการบัญชีเจ้าหน้าที่ทั้ง 5 บทบาท
+                </h3>
+                <p className="text-xs text-[#5a6c60]">
+                  เจ้าหน้าที่ทั่วไป (บันทึก / ตรวจสอบ / ยืนยัน / ประชาสัมพันธ์) ใช้ชื่อผู้ใช้ + รหัสผ่านได้จากทุกเครื่อง (คอม มือถือ แท็บเล็ต) โดยไม่ต้องล็อกอิน Google
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportRoster}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cfdcd3] text-xs font-semibold hover:bg-[#f6f8f5]"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  ส่งออก MW36-users.json
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRosterPreview(null);
+                    setRosterImportedCodes([]);
+                    setRosterModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14533c] text-[#14533c] text-xs font-bold hover:bg-[#e9f3ee]"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  นำเข้า MW36-users.json
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddUserOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14533c] text-white text-xs font-bold hover:bg-[#0e3d2b]"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  เพิ่มเจ้าหน้าที่
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={handleExportRoster}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cfdcd3] text-xs font-semibold hover:bg-[#f6f8f5]"
-              >
-                <Download className="w-3.5 h-3.5" />
-                ส่งออก MW36-users.json
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRosterPreview(null);
-                  setRosterImportedCodes([]);
-                  setRosterModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14533c] text-[#14533c] text-xs font-bold hover:bg-[#e9f3ee]"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                นำเข้า MW36-users.json
-              </button>
-              <button
-                type="button"
-                onClick={() => setAddUserOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14533c] text-white text-xs font-bold hover:bg-[#0e3d2b]"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                เพิ่มเจ้าหน้าที่
-              </button>
-            </div>
-          </div>
 
-          <div className="overflow-x-auto mw-scroll">
-            <table className="w-full text-left text-xs sm:text-sm">
-              <thead className="bg-[#f6f8f5] text-[#5a6c60] border-b border-[#dce5de] text-xs">
-                <tr>
-                  <th className="px-3.5 py-2.5">ชื่อผู้ใช้</th>
-                  <th className="px-3.5 py-2.5">บทบาท</th>
-                  <th className="px-3.5 py-2.5">สถานะ</th>
-                  <th className="px-3.5 py-2.5 text-right">จัดการสิทธิ์</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#edf2ee]">
-                {staffUsers.map((u) => (
-                  <tr key={u.uid}>
-                    <td className="px-3.5 py-2.5">
-                      <p className="font-bold text-[#1e2d24]">{u.username}</p>
-                      <p className="text-[11px] font-mono text-[#5a6c60]">{u.uid}</p>
-                    </td>
-                    <td className="px-3.5 py-2.5 text-xs font-semibold text-[#14533c]">
-                      {ROLE_LABELS[u.role]}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-xs">
-                      <span
-                        className={`font-semibold ${
-                          u.status === 'active'
-                            ? 'text-[#14533c]'
-                            : u.status === 'pending_activation'
-                            ? 'text-[#8c520d]'
-                            : 'text-[#b42318]'
-                        }`}
-                      >
-                        {u.status === 'active'
-                          ? 'ใช้งานอยู่'
-                          : u.status === 'pending_activation'
-                          ? 'รอเปิดใช้งานด้วยรหัส'
-                          : 'ปิดใช้งาน'}
-                      </span>
-                    </td>
-                    <td className="px-3.5 py-2.5 text-right whitespace-nowrap space-x-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setResetTarget(u);
-                          setResetPw('');
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#cfdcd3] text-xs font-semibold hover:bg-[#f6f8f5]"
-                      >
-                        <KeyRound className="w-3.5 h-3.5" />
-                        รีเซ็ตรหัส
-                      </button>
-                      {u.uid !== actor.uid && (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleActive(u)}
-                          className={`px-2.5 py-1 rounded text-xs font-bold ${
-                            u.active
-                              ? 'border border-[#fecdca] bg-[#fef3f2] text-[#b42318]'
-                              : 'bg-[#14533c] text-white'
+            <div className="overflow-x-auto mw-scroll">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-[#f6f8f5] text-[#5a6c60] border-b border-[#dce5de] text-xs">
+                  <tr>
+                    <th className="px-3.5 py-2.5">ชื่อผู้ใช้</th>
+                    <th className="px-3.5 py-2.5">บทบาท</th>
+                    <th className="px-3.5 py-2.5">สถานะ</th>
+                    <th className="px-3.5 py-2.5 text-right">จัดการสิทธิ์</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#edf2ee]">
+                  {staffUsers.map((u) => (
+                    <tr key={u.uid}>
+                      <td className="px-3.5 py-2.5">
+                        <p className="font-bold text-[#1e2d24]">{u.username}</p>
+                        <p className="text-[11px] font-mono text-[#5a6c60]">{u.uid}</p>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-xs font-semibold text-[#14533c]">
+                        {ROLE_LABELS[u.role]}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-xs">
+                        <span
+                          className={`font-semibold ${
+                            u.status === 'active'
+                              ? 'text-[#14533c]'
+                              : u.status === 'pending_activation'
+                              ? 'text-[#8c520d]'
+                              : 'text-[#b42318]'
                           }`}
                         >
-                          {u.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
+                          {u.status === 'active'
+                            ? 'ใช้งานอยู่'
+                            : u.status === 'pending_activation'
+                            ? 'รอเปิดใช้งานด้วยรหัส'
+                            : 'ปิดใช้งาน'}
+                        </span>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetTarget(u);
+                            setResetPw('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#cfdcd3] text-xs font-semibold hover:bg-[#f6f8f5]"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          รีเซ็ตรหัส
+                        </button>
+                        {u.uid !== actor.uid && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleActive(u)}
+                            className={`px-2.5 py-1 rounded text-xs font-bold ${
+                              u.active
+                                ? 'border border-[#fecdca] bg-[#fef3f2] text-[#b42318]'
+                                : 'bg-[#14533c] text-white'
+                            }`}
+                          >
+                            {u.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* Director-Only Gmail Allowlist Card */}
+          <section className="bg-white rounded-xl border border-[#dce5de] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#dce5de] bg-[#fbfcfb]">
+              <h3 className="text-sm font-bold text-[#14533c] flex items-center gap-1.5">
+                <Mail className="w-4 h-4" />
+                บัญชี Gmail ที่อนุญาตสำหรับสิทธิ์ผู้บริหาร / แอดมิน
+              </h3>
+              <p className="text-xs text-[#5a6c60] mt-0.5">
+                เฉพาะบทบาทผู้บริหารเท่านั้นที่ต้องยืนยันตัวตนด้วยบัญชี Google / Gmail ด้านล่างก่อนกรอกชื่อผู้ใช้และรหัสผ่าน
+              </p>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="divide-y divide-[#edf2ee] border border-[#dce5de] rounded-lg text-xs">
+                <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[#f6f8f5]/70">
+                  <div>
+                    <p className="font-mono font-bold text-[#1e2d24]">{SYSTEM_OWNER_EMAIL}</p>
+                    <p className="text-[11px] text-[#5a6c60]">ผู้ดูแลระบบหลัก (System Owner — ถาวร)</p>
+                  </div>
+                  <span className="font-semibold text-[#14533c]">สิทธิ์หลัก</span>
+                </div>
+                {directorEmails
+                  .filter((d) => d.email.toLowerCase() !== SYSTEM_OWNER_EMAIL.toLowerCase())
+                  .map((entry) => (
+                    <div
+                      key={entry.email}
+                      className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div>
+                        <p className="font-mono font-semibold text-[#1e2d24]">{entry.email}</p>
+                        {entry.label && (
+                          <p className="text-[11px] text-[#5a6c60]">{entry.label}</p>
+                        )}
+                      </div>
+                      {isSystemOwner && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleRemoveDirectorEmail(entry.email)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#fecdca] bg-[#fef3f2] text-[#b42318] font-bold hover:bg-[#fee4e2]"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          เพิกถอน
                         </button>
                       )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                    </div>
+                  ))}
+              </div>
+
+              {isSystemOwner && (
+                <form
+                  onSubmit={handleAddDirectorEmail}
+                  className="grid sm:grid-cols-[1fr_1fr_auto] gap-2 pt-1"
+                >
+                  <input
+                    type="email"
+                    required
+                    value={newDirectorEmail}
+                    onChange={(e) => setNewDirectorEmail(e.target.value)}
+                    placeholder="เพิ่มอีเมล Gmail ผู้บริหาร เช่น director@gmail.com"
+                    className="rounded-lg border border-[#cfdcd3] px-3 py-2 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={newDirectorLabel}
+                    onChange={(e) => setNewDirectorLabel(e.target.value)}
+                    placeholder="ชื่อหรือตำแหน่ง (ไม่บังคับ)"
+                    className="rounded-lg border border-[#cfdcd3] px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="px-3.5 py-2 rounded-lg bg-[#14533c] text-white text-xs font-bold hover:bg-[#0e3d2b] disabled:opacity-60"
+                  >
+                    เพิ่มสิทธิ์ Gmail
+                  </button>
+                </form>
+              )}
+            </div>
+          </section>
+        </div>
       )}
 
       {/* TAB 4: Settings, CSV/JSON Exports, Staging Tools & Audit Log */}

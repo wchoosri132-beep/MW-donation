@@ -11,6 +11,7 @@ import {
   genId,
 } from './lib/domain';
 import {
+  checkDirectorEmailAuthorized,
   ensureOwnerWorkstation,
   fetchAllInternalData,
   fetchPublicSnapshot,
@@ -32,6 +33,7 @@ import type {
   AppSettings,
   AuditEvent,
   BankTransaction,
+  DirectorEmail,
   Donation,
   Handover,
   Plan,
@@ -51,8 +53,10 @@ function MW36AppShell() {
   const [publicDonors, setPublicDonors] = useState<PublicDonor[]>([]);
   const [publicMedia, setPublicMedia] = useState<PublicMedia[]>([]);
 
-  // Workstation Auth + Staff Role Session (kept strictly in memory — NEVER in localStorage)
+  // Director Google Auth Gate + In-Memory Staff Role Session (NEVER stored in localStorage)
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [isDirectorGoogleAuthorized, setIsDirectorGoogleAuthorized] = useState(false);
+  const [checkingDirectorAuth, setCheckingDirectorAuth] = useState(false);
   const [showTeamBar, setShowTeamBar] = useState(false);
   const [activeRolePrompt, setActiveRolePrompt] = useState<StaffRole | null>(null);
   const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
@@ -67,6 +71,7 @@ function MW36AppShell() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [assignments, setAssignments] = useState<PlanAssignment[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [directorEmails, setDirectorEmails] = useState<DirectorEmail[]>([]);
   const [settings, setSettings] = useState<AppSettings>({
     targetSatang: DEFAULT_TARGET_SATANG,
     showTarget: true,
@@ -82,7 +87,7 @@ function MW36AppShell() {
     setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5000);
+    }, 6000);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -137,7 +142,7 @@ function MW36AppShell() {
     };
   }, []);
 
-  // 2. Firebase Auth Workstation observer
+  // 2. Staff user roster loader (works on ANY device without Google sign-in)
   const refreshStaffUsers = useCallback(async () => {
     try {
       const list = await listStaffUsers();
@@ -148,27 +153,61 @@ function MW36AppShell() {
   }, []);
 
   useEffect(() => {
+    refreshStaffUsers();
+  }, [refreshStaffUsers]);
+
+  useEffect(() => {
+    if (showTeamBar) {
+      refreshStaffUsers();
+    }
+  }, [showTeamBar, refreshStaffUsers]);
+
+  // 3. Firebase Auth observer (Required ONLY for Director/Admin role)
+  useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
-      if (!user) {
-        setStaffUsers([]);
-        setStaffSession(null);
+      if (!user || !user.emailVerified || !user.email) {
+        setIsDirectorGoogleAuthorized(false);
+        setCheckingDirectorAuth(false);
+        setStaffSession((prev) => (prev?.role === 'director' ? null : prev));
         return;
       }
-      if (user.email?.toLowerCase() === SYSTEM_OWNER_EMAIL.toLowerCase()) {
-        await ensureOwnerWorkstation(user.uid, user.email).catch(() => {});
+
+      setCheckingDirectorAuth(true);
+      try {
+        const lowerEmail = user.email.toLowerCase();
+        if (lowerEmail === SYSTEM_OWNER_EMAIL.toLowerCase()) {
+          setIsDirectorGoogleAuthorized(true);
+          await ensureOwnerWorkstation(user.uid, user.email).catch(() => {});
+        } else {
+          const allowed = await checkDirectorEmailAuthorized(lowerEmail);
+          setIsDirectorGoogleAuthorized(allowed);
+          if (!allowed) {
+            setStaffSession((prev) => (prev?.role === 'director' ? null : prev));
+          }
+        }
+      } finally {
+        setCheckingDirectorAuth(false);
       }
       await refreshStaffUsers();
     });
     return () => unsub();
   }, [refreshStaffUsers]);
 
-  // 3. Load internal operational data when staff session is active
+  const canAccessWorkspace = Boolean(
+    staffSession &&
+      (staffSession.role !== 'director' || (firebaseUser && isDirectorGoogleAuthorized))
+  );
+
+  // 4. Load role-scoped internal operational data when staff session is active
   const refreshInternalData = useCallback(async () => {
-    if (!staffSession || !firebaseUser) return;
+    if (!staffSession) return;
+    if (staffSession.role === 'director' && (!firebaseUser || !isDirectorGoogleAuthorized)) {
+      return;
+    }
     setInternalLoading(true);
     try {
-      const data = await fetchAllInternalData();
+      const data = await fetchAllInternalData(staffSession.role);
       setDonations(data.donations);
       setHandovers(data.handovers);
       setBankTx(data.bankTx);
@@ -176,8 +215,11 @@ function MW36AppShell() {
       setPlans(data.plans);
       setAssignments(data.assignments);
       setAuditEvents(data.auditEvents);
+      setDirectorEmails(data.directorEmails);
       setSettings(data.settings);
-      setPublicMedia(data.publicMedia.filter((m) => m.active));
+      if (data.publicMedia.length > 0) {
+        setPublicMedia(data.publicMedia.filter((m) => m.active));
+      }
     } catch (err) {
       addToast(
         'error',
@@ -186,10 +228,10 @@ function MW36AppShell() {
     } finally {
       setInternalLoading(false);
     }
-  }, [staffSession, firebaseUser, addToast]);
+  }, [staffSession, firebaseUser, isDirectorGoogleAuthorized, addToast]);
 
   useEffect(() => {
-    if (staffSession && firebaseUser) {
+    if (canAccessWorkspace) {
       refreshInternalData();
     } else {
       // Clear sensitive operational state immediately upon logout
@@ -200,12 +242,13 @@ function MW36AppShell() {
       setPlans([]);
       setAssignments([]);
       setAuditEvents([]);
+      setDirectorEmails([]);
     }
-  }, [staffSession, firebaseUser, refreshInternalData]);
+  }, [canAccessWorkspace, refreshInternalData]);
 
-  // 4. Live session revocation watcher (sessionEpoch, disabled account, or token expiry)
+  // 5. Live session revocation watcher (sessionEpoch, disabled account, or token expiry)
   useEffect(() => {
-    if (!staffSession || !firebaseUser) return;
+    if (!staffSession || !canAccessWorkspace) return;
 
     const unsubUser = onSnapshot(
       doc(db, 'staff_users', staffSession.staffUid),
@@ -245,7 +288,7 @@ function MW36AppShell() {
       unsubUser();
       clearInterval(interval);
     };
-  }, [staffSession, firebaseUser, addToast]);
+  }, [staffSession, canAccessWorkspace, addToast]);
 
   const handleStaffLogout = () => {
     setStaffSession(null);
@@ -254,7 +297,7 @@ function MW36AppShell() {
   };
 
   // Single-Role Staff Workspace View (matching prototype staff.js: only 1 active role at a time!)
-  if (staffSession && firebaseUser) {
+  if (staffSession && canAccessWorkspace) {
     const actor: StaffActor = {
       uid: staffSession.staffUid,
       username: staffSession.username,
@@ -276,9 +319,14 @@ function MW36AppShell() {
                     <span className="text-[11px] font-bold text-[#ffdf85]">(Staging)</span>
                   )}
                 </h1>
-                <p className="text-xs text-[#cde3d8] flex items-center gap-1.5">
+                <p className="text-xs text-[#cde3d8] flex flex-wrap items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#ffdf85]" />
-                  ผู้ปฏิบัติงาน: <strong>{staffSession.username}</strong>
+                  <span>
+                    ผู้ปฏิบัติงาน: <strong>{staffSession.username}</strong>
+                  </span>
+                  {staffSession.role === 'director' && firebaseUser?.email && (
+                    <span className="text-[11px] text-[#ffdf85]/90">({firebaseUser.email})</span>
+                  )}
                 </p>
               </div>
             </div>
@@ -338,6 +386,7 @@ function MW36AppShell() {
           {staffSession.role === 'director' && (
             <DirectorWorkspace
               actor={actor}
+              firebaseUserEmail={firebaseUser?.email || ''}
               donations={donations}
               handovers={handovers}
               bankTx={bankTx}
@@ -346,6 +395,7 @@ function MW36AppShell() {
               assignments={assignments}
               auditEvents={auditEvents}
               staffUsers={staffUsers}
+              directorEmails={directorEmails}
               settings={settings}
               onRefresh={refreshInternalData}
               onRefreshUsers={refreshStaffUsers}
@@ -375,6 +425,8 @@ function MW36AppShell() {
       {showTeamBar && (
         <StaffAuthPanel
           firebaseUser={firebaseUser}
+          isDirectorGoogleAuthorized={isDirectorGoogleAuthorized}
+          checkingDirectorAuth={checkingDirectorAuth}
           staffUsers={staffUsers}
           activeRolePrompt={activeRolePrompt}
           onSelectRolePrompt={setActiveRolePrompt}

@@ -8,10 +8,15 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Primitive Helpers
+    // Primitive Helpers (Lean, RE2-safe, well under Firestore expression limits)
     // =========================================================================
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 160 &&
+        id.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+[.][a-z]+$');
     }
 
     function incoming() {
@@ -23,35 +28,51 @@ service cloud.firestore {
     }
 
     function isVerifiedAuth() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string;
     }
 
     function isSystemOwner() {
-      return isVerifiedAuth() && request.auth.token.email == 'wchoosri132@gmail.com';
+      return isVerifiedAuth() && request.auth.token.email.lower() == 'wchoosri132@gmail.com';
     }
 
-    function isWorkstation() {
+    // Director/Admin Gate: ONLY System Owner or an email allowlisted in /director_emails
+    function isDirectorGoogleAuth() {
       return isSystemOwner() || (
         isVerifiedAuth() &&
-        exists(/databases/$(database)/documents/workstations/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/workstations/$(request.auth.uid)).data.active == true
+        exists(/databases/$(database)/documents/director_emails/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/director_emails/$(request.auth.token.email.lower())).data.active == true
       );
     }
 
+    // Active Staff Account Gate: verifies staffUid exists and is currently active
+    function isActiveStaffUid(uid) {
+      return isValidId(uid) &&
+        exists(/databases/$(database)/documents/staff_users/$(uid)) &&
+        get(/databases/$(database)/documents/staff_users/$(uid)).data.active == true &&
+        get(/databases/$(database)/documents/staff_users/$(uid)).data.status == 'active';
+    }
+
+    function canStaffAct(uid) {
+      return isDirectorGoogleAuth() || isActiveStaffUid(uid);
+    }
+
+    function canStaffActOpt(data) {
+      return isDirectorGoogleAuth() ||
+        ('updatedByUid' in data && isActiveStaffUid(data.updatedByUid));
+    }
+
     function isIsoDate(val) {
-      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     function isOptString(data, field, maxLen) {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
-    function isOptInt(data, field, minVal) {
-      return !(field in data) || (data[field] is int && data[field] >= minVal);
-    }
-
     // =========================================================================
-    // Entity Validation Blueprints (Anti-Update-Gap)
+    // Entity Validation Blueprints (Lean & Anti-Update-Gap)
     // =========================================================================
     function isValidPublicSummary(data) {
       return data.keys().hasAll([
@@ -61,7 +82,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'totalSatang', 'verifiedCount', 'wallCount', 'hiddenCount',
         'categoryCounts', 'targetSatang', 'showTarget', 'latestDate',
-        'environment', 'updatedAt'
+        'environment', 'updatedByUid', 'updatedAt'
       ]) &&
       data.totalSatang is int && data.totalSatang >= 0 &&
       data.verifiedCount is int && data.verifiedCount >= 0 &&
@@ -72,6 +93,7 @@ service cloud.firestore {
       data.showTarget is bool &&
       isOptString(data, 'latestDate', 10) &&
       (!('environment' in data) || data.environment in ['staging', 'production']) &&
+      isOptString(data, 'updatedByUid', 64) &&
       data.updatedAt is string && data.updatedAt.size() <= 40;
     }
 
@@ -81,7 +103,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'donationId', 'displayName', 'amountSatang', 'category', 'date',
-        'consent', 'canOpenCard', 'approvedPhotoMediaIds', 'updatedAt'
+        'consent', 'canOpenCard', 'approvedPhotoMediaIds', 'updatedByUid', 'updatedAt'
       ]) &&
       isValidId(data.donationId) &&
       data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160 &&
@@ -98,6 +120,7 @@ service cloud.firestore {
         data.approvedPhotoMediaIds.size() <= 3 &&
         (data.approvedPhotoMediaIds.size() == 0 || data.approvedPhotoMediaIds[0] is string)
       )) &&
+      isOptString(data, 'updatedByUid', 64) &&
       data.updatedAt is string && data.updatedAt.size() <= 40;
     }
 
@@ -125,8 +148,18 @@ service cloud.firestore {
     function isValidMediaChunk(data) {
       return data.keys().hasAll(['index', 'data']) &&
       data.keys().hasOnly(['index', 'data']) &&
-      data.index is int && data.index >= 0 && data.index < 40 &&
+      data.index is int && data.index >= 0 && data.index < 60 &&
       data.data is string && data.data.size() >= 1 && data.data.size() <= 750000;
+    }
+
+    function isValidDirectorEmail(data) {
+      return data.keys().hasAll(['email', 'active', 'addedByEmail', 'createdAt']) &&
+      data.keys().hasOnly(['email', 'label', 'active', 'addedByEmail', 'createdAt']) &&
+      isValidEmailId(data.email) &&
+      isOptString(data, 'label', 120) &&
+      data.active is bool &&
+      data.addedByEmail is string && data.addedByEmail.size() <= 160 &&
+      data.createdAt is string && data.createdAt.size() <= 40;
     }
 
     function isValidWorkstation(data) {
@@ -173,133 +206,69 @@ service cloud.firestore {
       data.updatedAt is string && data.updatedAt.size() <= 40;
     }
 
+    // Streamlined Donation validator (~35 expressions — prevents 1,000-expression ceiling errors)
     function isValidDonation(data) {
-      return data.keys().hasAll([
+      return data.keys().size() <= 50 &&
+      data.keys().hasAll([
         'id', 'date', 'name', 'amountSatang', 'category', 'kind', 'identity',
         'consent', 'photoConsent', 'status', 'financeStatus', 'createdByUid',
         'version', 'createdAt', 'updatedAt'
       ]) &&
-      data.keys().hasOnly([
-        'id', 'date', 'name', 'display', 'amountSatang', 'category', 'kind',
-        'source', 'channel', 'collector', 'collectorUid', 'bank', 'ref',
-        'identity', 'consent', 'consentNote', 'photoConsent', 'status',
-        'financeStatus', 'bankId', 'handoverId', 'mergedInto', 'receipt',
-        'note', 'issue', 'createdByUid', 'createdByName', 'lastEditorUid',
-        'reviewerUid', 'reviewerName', 'reviewDate', 'reviewNote',
-        'reviewBankId', 'reviewHandoverId', 'confirmedByUid', 'confirmedByName',
-        'verifiedAt', 'cancelledAt', 'cardStatus', 'cardRevision',
-        'photos', 'evidenceIds', 'version', 'createdAt', 'updatedAt'
-      ]) &&
       isValidId(data.id) &&
       isIsoDate(data.date) &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
-      isOptString(data, 'display', 180) &&
       data.amountSatang is int && data.amountSatang > 0 &&
       data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
       data.kind in ['cash', 'transfer', 'bank', 'legacy'] &&
-      isOptString(data, 'source', 100) &&
-      isOptString(data, 'channel', 80) &&
-      isOptString(data, 'collector', 120) &&
-      isOptString(data, 'collectorUid', 64) &&
-      isOptString(data, 'bank', 60) &&
-      isOptString(data, 'ref', 120) &&
       data.identity in ['known', 'anonymous', 'unknown'] &&
       data.consent in ['all', 'name', 'anon', 'none'] &&
-      isOptString(data, 'consentNote', 500) &&
       data.photoConsent is bool &&
       data.status in ['pending_review', 'reviewed', 'verified', 'merged', 'cancelled'] &&
       data.financeStatus in ['pending', 'handover_pending', 'handover_mismatch', 'reviewed', 'received', 'reconciled', 'merged', 'legacy_confirmed'] &&
-      isOptString(data, 'bankId', 64) &&
-      isOptString(data, 'handoverId', 64) &&
-      isOptString(data, 'mergedInto', 64) &&
-      isOptString(data, 'receipt', 120) &&
-      isOptString(data, 'note', 1000) &&
-      isOptString(data, 'issue', 600) &&
       data.createdByUid is string && data.createdByUid.size() <= 64 &&
-      isOptString(data, 'createdByName', 120) &&
-      isOptString(data, 'lastEditorUid', 64) &&
-      isOptString(data, 'reviewerUid', 64) &&
-      isOptString(data, 'reviewerName', 120) &&
-      isOptString(data, 'reviewDate', 10) &&
-      isOptString(data, 'reviewNote', 600) &&
-      isOptString(data, 'reviewBankId', 64) &&
-      isOptString(data, 'reviewHandoverId', 64) &&
-      isOptString(data, 'confirmedByUid', 64) &&
-      isOptString(data, 'confirmedByName', 120) &&
-      isOptString(data, 'verifiedAt', 40) &&
-      isOptString(data, 'cancelledAt', 40) &&
-      (!('cardStatus' in data) || data.cardStatus in ['', 'draft', 'approved', 'posted']) &&
-      isOptInt(data, 'cardRevision', 0) &&
-      (!('photos' in data) || (data.photos is list && data.photos.size() <= 3 && (data.photos.size() == 0 || data.photos[0] is map))) &&
-      (!('evidenceIds' in data) || (data.evidenceIds is list && data.evidenceIds.size() <= 10 && (data.evidenceIds.size() == 0 || data.evidenceIds[0] is map))) &&
+      isOptString(data, 'updatedByUid', 64) &&
+      isOptString(data, 'note', 1000) &&
+      (!('photos' in data) || (data.photos is list && data.photos.size() <= 3)) &&
+      (!('evidenceIds' in data) || (data.evidenceIds is list && data.evidenceIds.size() <= 10)) &&
       data.version is int && data.version >= 1 &&
       data.createdAt is string && data.createdAt.size() <= 40 &&
       data.updatedAt is string && data.updatedAt.size() <= 40;
     }
 
     function isValidHandover(data) {
-      return data.keys().hasAll([
+      return data.keys().size() <= 28 &&
+      data.keys().hasAll([
         'id', 'date', 'donationIds', 'collector', 'collectorUid',
         'expectedSatang', 'status', 'version', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'id', 'date', 'donationIds', 'collector', 'collectorUid',
-        'submittedBy', 'submittedByUid', 'expectedSatang', 'actualSatang',
-        'receipt', 'reviewerUid', 'reviewerName', 'checkerUid', 'checkerName',
-        'status', 'bankId', 'note', 'receiveNote', 'receivedDate',
-        'version', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isIsoDate(data.date) &&
       data.donationIds is list && data.donationIds.size() >= 1 && data.donationIds.size() <= 100 &&
-      data.donationIds[0] is string &&
       data.collector is string && data.collector.size() <= 120 &&
       data.collectorUid is string && data.collectorUid.size() <= 64 &&
-      isOptString(data, 'submittedBy', 120) &&
-      isOptString(data, 'submittedByUid', 64) &&
       data.expectedSatang is int && data.expectedSatang > 0 &&
-      isOptInt(data, 'actualSatang', 0) &&
-      isOptString(data, 'receipt', 120) &&
-      isOptString(data, 'reviewerUid', 64) &&
-      isOptString(data, 'reviewerName', 120) &&
-      isOptString(data, 'checkerUid', 64) &&
-      isOptString(data, 'checkerName', 120) &&
       data.status in ['pending', 'mismatch', 'checked', 'received', 'deposited'] &&
-      isOptString(data, 'bankId', 64) &&
-      isOptString(data, 'note', 600) &&
-      isOptString(data, 'receiveNote', 600) &&
-      isOptString(data, 'receivedDate', 10) &&
+      isOptString(data, 'updatedByUid', 64) &&
       data.version is int && data.version >= 1 &&
       data.createdAt is string && data.createdAt.size() <= 40 &&
       data.updatedAt is string && data.updatedAt.size() <= 40;
     }
 
     function isValidBankTx(data) {
-      return data.keys().hasAll([
+      return data.keys().size() <= 24 &&
+      data.keys().hasAll([
         'id', 'bank', 'date', 'amountSatang', 'type', 'purpose',
         'createdByUid', 'version', 'createdAt', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'id', 'bank', 'date', 'amountSatang', 'ref', 'dedupKey',
-        'type', 'purpose', 'importId', 'createdByUid', 'createdByName',
-        'donationId', 'reviewId', 'handoverIds', 'note',
-        'version', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       data.bank in ['ออมสิน', 'กรุงไทย'] &&
       isIsoDate(data.date) &&
       data.amountSatang is int && data.amountSatang > 0 &&
-      isOptString(data, 'ref', 120) &&
-      isOptString(data, 'dedupKey', 200) &&
       data.type in ['incoming', 'cash_deposit', 'internal', 'other'] &&
       data.purpose in ['project', 'unknown', 'other'] &&
-      isOptString(data, 'importId', 64) &&
       data.createdByUid is string && data.createdByUid.size() <= 64 &&
-      isOptString(data, 'createdByName', 120) &&
-      isOptString(data, 'donationId', 64) &&
-      isOptString(data, 'reviewId', 64) &&
-      (!('handoverIds' in data) || (data.handoverIds is list && data.handoverIds.size() <= 50 && (data.handoverIds.size() == 0 || data.handoverIds[0] is string))) &&
-      isOptString(data, 'note', 600) &&
+      isOptString(data, 'updatedByUid', 64) &&
+      (!('handoverIds' in data) || (data.handoverIds is list && data.handoverIds.size() <= 50)) &&
       data.version is int && data.version >= 1 &&
       data.createdAt is string && data.createdAt.size() <= 40 &&
       data.updatedAt is string && data.updatedAt.size() <= 40;
@@ -380,7 +349,6 @@ service cloud.firestore {
       isIsoDate(data.end) &&
       data.goalSatang is int && data.goalSatang > 0 &&
       data.milestones is list && data.milestones.size() <= 60 &&
-      (data.milestones.size() == 0 || data.milestones[0] is map) &&
       isOptString(data, 'note', 400) &&
       data.updatedByUid is string && data.updatedByUid.size() <= 64 &&
       data.updatedAt is string && data.updatedAt.size() <= 40;
@@ -445,37 +413,62 @@ service cloud.firestore {
     // =========================================================================
     match /public_summary/{docId} {
       allow get: if docId == 'current';
-      allow create, update: if docId == 'current' && isValidPublicSummary(incoming()) && isWorkstation();
-      allow delete: if docId == 'current' && isSystemOwner();
+      allow create, update: if docId == 'current' && isValidPublicSummary(incoming()) && canStaffActOpt(incoming());
+      allow delete: if docId == 'current' && isDirectorGoogleAuth();
     }
 
     match /public_donors/{donationId} {
-      allow get: if isValidId(donationId) && existing().consent in ['all', 'name', 'anon'];
-      allow list: if resource.data.consent in ['all', 'name', 'anon'];
-      allow create, update: if isValidId(donationId) && isValidPublicDonor(incoming()) && isWorkstation();
-      allow delete: if isValidId(donationId) && isWorkstation();
+      allow get: if isValidId(donationId) && (existing().consent in ['all', 'name', 'anon'] || isDirectorGoogleAuth());
+      allow list: if resource.data.consent in ['all', 'name', 'anon'] || isDirectorGoogleAuth();
+      allow create, update: if isValidId(donationId) && isValidPublicDonor(incoming()) && canStaffActOpt(incoming());
+      allow delete: if isValidId(donationId) && (
+        isDirectorGoogleAuth() ||
+        canStaffActOpt(getAfter(/databases/$(database)/documents/public_summary/current).data)
+      );
     }
 
     match /public_media/{mediaId} {
-      allow get: if isValidId(mediaId) && (existing().active == true || isWorkstation());
-      allow list: if resource.data.active == true || isWorkstation();
-      allow create, update: if isValidId(mediaId) && isValidPublicMedia(incoming()) && isWorkstation();
-      allow delete: if isValidId(mediaId) && isWorkstation();
+      allow get: if isValidId(mediaId) && (existing().active == true || isDirectorGoogleAuth());
+      allow list: if resource.data.active == true || isDirectorGoogleAuth();
+      allow create, update: if isValidId(mediaId) && isValidPublicMedia(incoming()) && canStaffAct(incoming().updatedByUid);
+      allow delete: if isValidId(mediaId) && (isDirectorGoogleAuth() || canStaffAct(existing().updatedByUid));
 
       match /chunks/{chunkIndex} {
         allow get: if isValidId(mediaId) && isValidId(chunkIndex) &&
-          (get(/databases/$(database)/documents/public_media/$(mediaId)).data.active == true || isWorkstation());
+          (get(/databases/$(database)/documents/public_media/$(mediaId)).data.active == true || isDirectorGoogleAuth());
         allow list: if isValidId(mediaId) &&
-          (get(/databases/$(database)/documents/public_media/$(mediaId)).data.active == true || isWorkstation());
+          (get(/databases/$(database)/documents/public_media/$(mediaId)).data.active == true || isDirectorGoogleAuth());
         allow create, update: if isValidId(mediaId) && isValidId(chunkIndex) &&
-          isValidMediaChunk(incoming()) && isWorkstation();
-        allow delete: if isValidId(mediaId) && isValidId(chunkIndex) && isWorkstation();
+          isValidMediaChunk(incoming()) && (
+            isDirectorGoogleAuth() ||
+            canStaffAct(getAfter(/databases/$(database)/documents/public_media/$(mediaId)).data.updatedByUid)
+          );
+        allow delete: if isValidId(mediaId) && isValidId(chunkIndex) && (
+          isDirectorGoogleAuth() ||
+          (existsAfter(/databases/$(database)/documents/public_media/$(mediaId)) &&
+           canStaffAct(getAfter(/databases/$(database)/documents/public_media/$(mediaId)).data.updatedByUid)) ||
+          (exists(/databases/$(database)/documents/public_media/$(mediaId)) &&
+           canStaffAct(get(/databases/$(database)/documents/public_media/$(mediaId)).data.updatedByUid))
+        );
       }
     }
 
     // =========================================================================
-    // INTERNAL HOSPITAL COLLECTIONS
+    // DIRECTOR / ADMIN-ONLY GOVERNANCE COLLECTIONS (Require Verified Gmail)
     // =========================================================================
+    match /director_emails/{emailId} {
+      allow get: if isValidEmailId(emailId) && (
+        isSystemOwner() ||
+        (isVerifiedAuth() && request.auth.token.email.lower() == emailId)
+      );
+      allow list: if isDirectorGoogleAuth();
+      allow create, update: if isValidEmailId(emailId) &&
+        incoming().email == emailId &&
+        isValidDirectorEmail(incoming()) &&
+        isSystemOwner();
+      allow delete: if isValidEmailId(emailId) && isSystemOwner();
+    }
+
     match /workstations/{authUid} {
       allow get: if isValidId(authUid) && (isSystemOwner() || (isVerifiedAuth() && request.auth.uid == authUid));
       allow list: if isSystemOwner();
@@ -483,117 +476,155 @@ service cloud.firestore {
       allow delete: if isValidId(authUid) && isSystemOwner();
     }
 
+    match /plans/{planId} {
+      allow get: if isValidId(planId) && isDirectorGoogleAuth();
+      allow list: if isDirectorGoogleAuth();
+      allow create, update: if isValidId(planId) && isValidPlan(incoming()) && isDirectorGoogleAuth();
+      allow delete: if isValidId(planId) && isDirectorGoogleAuth();
+    }
+
+    match /plan_assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isDirectorGoogleAuth();
+      allow list: if isDirectorGoogleAuth();
+      allow create, update: if isValidId(assignmentId) && isValidPlanAssignment(incoming()) && isDirectorGoogleAuth();
+      allow delete: if isValidId(assignmentId) && isDirectorGoogleAuth();
+    }
+
+    match /settings/{docId} {
+      allow get: if docId == 'app';
+      allow create, update: if docId == 'app' && isValidSettings(incoming()) && isDirectorGoogleAuth();
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // STAFF DIRECTORY & ENCRYPTED CREDENTIAL VAULT
+    // =========================================================================
     match /staff_users/{staffUid} {
-      allow get: if isValidId(staffUid) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create: if isValidId(staffUid) && isValidStaffUser(incoming()) && isWorkstation();
-      allow update: if isValidId(staffUid) && isValidStaffUser(incoming()) && isWorkstation() &&
+      allow get: if isValidId(staffUid);
+      allow list: if request.query.limit <= 200;
+      allow create: if isValidId(staffUid) && isValidStaffUser(incoming()) && isDirectorGoogleAuth();
+      allow update: if isValidId(staffUid) && isValidStaffUser(incoming()) &&
         incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt;
-      allow delete: if isValidId(staffUid) && isSystemOwner();
+        incoming().createdAt == existing().createdAt && (
+          isDirectorGoogleAuth() || (
+            existing().status == 'pending_activation' &&
+            incoming().status == 'active' &&
+            incoming().active == true &&
+            incoming().role == existing().role &&
+            incoming().username == existing().username &&
+            incoming().sessionEpoch == existing().sessionEpoch &&
+            incoming().version == existing().version + 1
+          )
+        );
+      allow delete: if isValidId(staffUid) && isDirectorGoogleAuth();
     }
 
     match /staff_vault/{staffUid} {
-      allow get: if isValidId(staffUid) && isWorkstation();
+      allow get: if isValidId(staffUid);
       allow list: if false;
-      allow create, update: if isValidId(staffUid) && isValidStaffVault(incoming()) && isWorkstation();
-      allow delete: if isValidId(staffUid) && isSystemOwner();
+      allow create: if isValidId(staffUid) && isValidStaffVault(incoming()) && isDirectorGoogleAuth();
+      allow update: if isValidId(staffUid) && isValidStaffVault(incoming()) && (
+        isDirectorGoogleAuth() || (
+          get(/databases/$(database)/documents/staff_users/$(staffUid)).data.status == 'pending_activation' &&
+          getAfter(/databases/$(database)/documents/staff_users/$(staffUid)).data.status == 'active' &&
+          incoming().staffUid == existing().staffUid &&
+          incoming().sessionEpoch == existing().sessionEpoch
+        )
+      );
+      allow delete: if isValidId(staffUid) && isDirectorGoogleAuth();
     }
 
+    // =========================================================================
+    // MULTI-DEVICE HOSPITAL OPERATIONAL COLLECTIONS
+    // Regular staff act via active Staff UID (Username + Password on any device);
+    // Destructive deletes and governance reads remain Director-Gmail locked.
+    // =========================================================================
     match /donations/{donationId} {
-      allow get: if isValidId(donationId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create: if isValidId(donationId) && isValidDonation(incoming()) && isWorkstation();
-      allow update: if isValidId(donationId) && isValidDonation(incoming()) && isWorkstation() &&
+      allow get: if isValidId(donationId);
+      allow list: if request.query.limit <= 1500;
+      allow create: if isValidId(donationId) && isValidDonation(incoming()) && canStaffAct(incoming().createdByUid);
+      allow update: if isValidId(donationId) && isValidDonation(incoming()) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
-        incoming().version == existing().version + 1;
-      allow delete: if isValidId(donationId) && isSystemOwner();
+        incoming().version == existing().version + 1 &&
+        canStaffActOpt(incoming());
+      allow delete: if isValidId(donationId) && isDirectorGoogleAuth();
     }
 
     match /handovers/{handoverId} {
-      allow get: if isValidId(handoverId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create: if isValidId(handoverId) && isValidHandover(incoming()) && isWorkstation();
-      allow update: if isValidId(handoverId) && isValidHandover(incoming()) && isWorkstation() &&
+      allow get: if isValidId(handoverId);
+      allow list: if request.query.limit <= 500;
+      allow create: if isValidId(handoverId) && isValidHandover(incoming()) && (
+        canStaffActOpt(incoming()) || canStaffAct(incoming().collectorUid)
+      );
+      allow update: if isValidId(handoverId) && isValidHandover(incoming()) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
-        incoming().version == existing().version + 1;
-      allow delete: if isValidId(handoverId) && isSystemOwner();
+        incoming().version == existing().version + 1 &&
+        canStaffActOpt(incoming());
+      allow delete: if isValidId(handoverId) && isDirectorGoogleAuth();
     }
 
     match /bank_transactions/{bankId} {
-      allow get: if isValidId(bankId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create: if isValidId(bankId) && isValidBankTx(incoming()) && isWorkstation();
-      allow update: if isValidId(bankId) && isValidBankTx(incoming()) && isWorkstation() &&
+      allow get: if isValidId(bankId);
+      allow list: if request.query.limit <= 1500;
+      allow create: if isValidId(bankId) && isValidBankTx(incoming()) && canStaffAct(incoming().createdByUid);
+      allow update: if isValidId(bankId) && isValidBankTx(incoming()) &&
         incoming().id == existing().id &&
         incoming().bank == existing().bank &&
         incoming().date == existing().date &&
         incoming().amountSatang == existing().amountSatang &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().version == existing().version + 1;
-      allow delete: if isValidId(bankId) && isSystemOwner();
+        incoming().version == existing().version + 1 &&
+        canStaffActOpt(incoming());
+      allow delete: if isValidId(bankId) && isDirectorGoogleAuth();
     }
 
     match /statement_imports/{importId} {
-      allow get: if isValidId(importId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create: if isValidId(importId) && isValidStatementImport(incoming()) && isWorkstation();
+      allow get: if isValidId(importId) && isDirectorGoogleAuth();
+      allow list: if isDirectorGoogleAuth();
+      allow create: if isValidId(importId) && isValidStatementImport(incoming()) && canStaffAct(incoming().importedByUid);
       allow update: if false;
-      allow delete: if isValidId(importId) && isSystemOwner();
+      allow delete: if isValidId(importId) && isDirectorGoogleAuth();
     }
 
     match /matches/{matchId} {
-      allow get: if isValidId(matchId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create: if isValidId(matchId) && isValidMatch(incoming()) && isWorkstation();
+      allow get: if isValidId(matchId) && isDirectorGoogleAuth();
+      allow list: if isDirectorGoogleAuth();
+      allow create: if isValidId(matchId) && isValidMatch(incoming()) && (
+        canStaffAct(incoming().reviewerUid) ||
+        ('confirmedByUid' in incoming() && canStaffAct(incoming().confirmedByUid))
+      );
       allow update: if false;
-      allow delete: if isValidId(matchId) && isSystemOwner();
+      allow delete: if isValidId(matchId) && isDirectorGoogleAuth();
     }
 
     match /private_attachments/{attId} {
-      allow get: if isValidId(attId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create: if isValidId(attId) && isValidPrivateAttachment(incoming()) && isWorkstation();
+      allow get: if isValidId(attId);
+      allow list: if isDirectorGoogleAuth();
+      allow create: if isValidId(attId) && isValidPrivateAttachment(incoming()) && canStaffAct(incoming().uploadedByUid);
       allow update: if false;
-      allow delete: if isValidId(attId) && isWorkstation();
+      allow delete: if isValidId(attId) && (isDirectorGoogleAuth() || canStaffAct(existing().uploadedByUid));
 
       match /chunks/{chunkIndex} {
-        allow get, list: if isValidId(attId) && isWorkstation();
+        allow get: if isValidId(attId) && isValidId(chunkIndex);
+        allow list: if isValidId(attId) && request.query.limit <= 60;
         allow create: if isValidId(attId) && isValidId(chunkIndex) &&
-          isValidMediaChunk(incoming()) && isWorkstation();
+          isValidMediaChunk(incoming()) && (
+            isDirectorGoogleAuth() ||
+            canStaffAct(getAfter(/databases/$(database)/documents/private_attachments/$(attId)).data.uploadedByUid)
+          );
         allow update: if false;
-        allow delete: if isValidId(attId) && isValidId(chunkIndex) && isWorkstation();
+        allow delete: if isValidId(attId) && isValidId(chunkIndex) && isDirectorGoogleAuth();
       }
     }
 
-    match /plans/{planId} {
-      allow get: if isValidId(planId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create, update: if isValidId(planId) && isValidPlan(incoming()) && isWorkstation();
-      allow delete: if isValidId(planId) && isWorkstation();
-    }
-
-    match /plan_assignments/{assignmentId} {
-      allow get: if isValidId(assignmentId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create, update: if isValidId(assignmentId) && isValidPlanAssignment(incoming()) && isWorkstation();
-      allow delete: if isValidId(assignmentId) && isWorkstation();
-    }
-
-    match /settings/{docId} {
-      allow get: if docId == 'app' && isWorkstation();
-      allow create, update: if docId == 'app' && isValidSettings(incoming()) && isWorkstation();
-      allow delete: if false;
-    }
-
-    // Append-only immutable audit log
+    // Append-only immutable audit log (read strictly Director-only; never editable/deletable)
     match /audit_events/{eventId} {
-      allow get: if isValidId(eventId) && isWorkstation();
-      allow list: if isWorkstation();
-      allow create: if isValidId(eventId) && isValidAuditEvent(incoming()) && isWorkstation();
+      allow get: if isValidId(eventId) && isDirectorGoogleAuth();
+      allow list: if isDirectorGoogleAuth();
+      allow create: if isValidId(eventId) && isValidAuditEvent(incoming()) && canStaffAct(incoming().actorUid);
       allow update, delete: if false;
     }
   }

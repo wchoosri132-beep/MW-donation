@@ -10,6 +10,7 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
+  Mail,
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import { ROLE_ALLOWLIST, ROLE_LABELS, SYSTEM_OWNER_EMAIL } from '../lib/domain';
@@ -23,6 +24,8 @@ import type { StaffRole, StaffSession, StaffUser } from '../types';
 
 interface StaffAuthPanelProps {
   firebaseUser: FirebaseUser | null;
+  isDirectorGoogleAuthorized: boolean;
+  checkingDirectorAuth: boolean;
   staffUsers: StaffUser[];
   activeRolePrompt: StaffRole | null;
   onSelectRolePrompt: (role: StaffRole | null) => void;
@@ -34,6 +37,8 @@ interface StaffAuthPanelProps {
 
 export function StaffAuthPanel({
   firebaseUser,
+  isDirectorGoogleAuthorized,
+  checkingDirectorAuth,
   staffUsers,
   activeRolePrompt,
   onSelectRolePrompt,
@@ -51,7 +56,7 @@ export function StaffAuthPanel({
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
 
-  // First-time Director Bootstrap modal (only when staffUsers is empty & System Owner signed in)
+  // First-time Director Bootstrap modal (only when staffUsers is empty)
   const [bootstrapOpen, setBootstrapOpen] = useState(false);
   const [bootName, setBootName] = useState('ผู้อำนวยการโรงพยาบาล');
   const [bootPw, setBootPw] = useState('');
@@ -69,6 +74,7 @@ export function StaffAuthPanel({
   const [actDoneName, setActDoneName] = useState<string | null>(null);
 
   const isOwner =
+    Boolean(firebaseUser?.emailVerified) &&
     firebaseUser?.email?.toLowerCase() === SYSTEM_OWNER_EMAIL.toLowerCase();
 
   const roleUsers = useMemo(() => {
@@ -88,25 +94,25 @@ export function StaffAuthPanel({
     [roleUsers, selectedUid]
   );
 
-  const handleWorkstationSignIn = async () => {
+  const handleDirectorGoogleSignIn = async () => {
     setSigningInGoogle(true);
     try {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
       await signInWithPopup(auth, googleProvider);
-      onToast('success', 'เชื่อมต่อเครื่องปฏิบัติงานกับฐานข้อมูลกลางสำเร็จ');
+      await onStaffUsersChanged();
     } catch (err) {
       onToast(
         'error',
-        err instanceof Error ? err.message : 'ไม่สามารถยืนยันเครื่องปฏิบัติงานได้'
+        err instanceof Error ? err.message : 'ไม่สามารถยืนยันบัญชี Google / Gmail ได้'
       );
     } finally {
       setSigningInGoogle(false);
     }
   };
 
-  const handleWorkstationSignOut = async () => {
+  const handleGoogleSignOut = async () => {
     await signOut(auth);
-    onSelectRolePrompt(null);
-    onToast('info', 'ออกจากเครื่องปฏิบัติงานแล้ว');
+    onToast('info', 'ออกจากบัญชี Google / Gmail แล้ว');
   };
 
   const openRoleLogin = (role: StaffRole) => {
@@ -122,6 +128,10 @@ export function StaffAuthPanel({
   const handleStaffLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRolePrompt || !selectedUserObj) return;
+    if (activeRolePrompt === 'director' && (!firebaseUser || !isDirectorGoogleAuthorized)) {
+      setLoginError('กรุณายืนยันตัวตนด้วยบัญชี Gmail ผู้บริหารที่ได้รับอนุญาตก่อนเข้าสู่ระบบ');
+      return;
+    }
     setLoginError('');
     setLoginBusy(true);
     try {
@@ -142,6 +152,10 @@ export function StaffAuthPanel({
 
   const handleBootstrapDirector = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOwner) {
+      onToast('error', `กรุณาเข้าสู่ระบบด้วย Gmail ผู้ดูแลหลัก (${SYSTEM_OWNER_EMAIL}) ก่อน`);
+      return;
+    }
     if (bootPw.length < 8) {
       onToast('error', 'รหัสผ่านผู้บริหารต้องมีความยาวอย่างน้อย 8 ตัวอักษร');
       return;
@@ -196,52 +210,43 @@ export function StaffAuthPanel({
     }
   };
 
+  const isDirectorPrompt = activeRolePrompt === 'director';
+  const directorGatePassed = !isDirectorPrompt || (Boolean(firebaseUser) && isDirectorGoogleAuthorized);
+
   return (
     <>
-      {/* Prototype #teamnav 5-role selector bar */}
+      {/* Prototype #teamnav 5-role selector bar (works on any PC, mobile, tablet without Google login for regular staff) */}
       <nav
         id="teamnav"
         aria-label="แถบเข้าสู่ระบบทีมงาน 5 บทบาท"
         className="sticky top-0 z-30 w-full bg-[#103c2b] text-white border-b border-[#1d5e45] shadow-sm"
       >
         <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#ffdf85]">
               <ShieldCheck className="w-4 h-4" />
               โหมดทีมงาน MW36
             </span>
-            {!firebaseUser ? (
-              <button
-                type="button"
-                disabled={signingInGoogle}
-                onClick={handleWorkstationSignIn}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f3c44b] text-[#321b04] text-xs font-bold hover:brightness-105 disabled:opacity-60"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                {signingInGoogle ? 'กำลังยืนยันเครื่อง...' : 'ยืนยันเครื่องปฏิบัติงาน (Google)'}
-              </button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {ROLE_ALLOWLIST.map((role) => (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => openRoleLogin(role)}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                      activeRolePrompt === role
-                        ? 'bg-[#f3c44b] text-[#2c1703]'
-                        : 'bg-[#17513b] text-[#ecf5f0] hover:bg-[#1f6a4d]'
-                    }`}
-                  >
-                    {ROLE_LABELS[role]}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {ROLE_ALLOWLIST.map((role) => (
+                <button
+                  key={role}
+                  type="button"
+                  onClick={() => openRoleLogin(role)}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                    activeRolePrompt === role
+                      ? 'bg-[#f3c44b] text-[#2c1703]'
+                      : 'bg-[#17513b] text-[#ecf5f0] hover:bg-[#1f6a4d]'
+                  }`}
+                >
+                  {ROLE_LABELS[role]}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            {firebaseUser && staffUsers.length === 0 && isOwner && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {staffUsers.length === 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -256,7 +261,7 @@ export function StaffAuthPanel({
                 สร้างผู้บริหารเริ่มต้น
               </button>
             )}
-            {firebaseUser && pendingUsers.length > 0 && (
+            {pendingUsers.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -276,12 +281,12 @@ export function StaffAuthPanel({
             {firebaseUser && (
               <button
                 type="button"
-                onClick={handleWorkstationSignOut}
-                title={`เครื่อง: ${firebaseUser.email || ''}`}
+                onClick={handleGoogleSignOut}
+                title={`Gmail: ${firebaseUser.email || ''}`}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[#cde3d8] hover:text-white hover:bg-[#17513b]"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">ตัดเครื่อง</span>
+                <span className="hidden sm:inline">ออกจาก Gmail</span>
               </button>
             )}
             <button
@@ -295,102 +300,178 @@ export function StaffAuthPanel({
         </div>
       </nav>
 
-      {/* Role-filtered Staff Login Modal (Exact prototype staff.js UX + Director MFA) */}
+      {/* Role-filtered Staff Login Modal */}
       <Modal
         open={Boolean(activeRolePrompt)}
         onClose={() => onSelectRolePrompt(null)}
         title={activeRolePrompt ? `เข้าสู่ระบบงาน: ${ROLE_LABELS[activeRolePrompt]}` : ''}
-        subtitle="เลือกชื่อผู้ใช้ในบทบาทนี้และกรอกรหัสผ่าน (ต้องออกจากระบบก่อนสลับบทบาท)"
+        subtitle={
+          isDirectorPrompt
+            ? 'สิทธิ์ผู้บริหาร/แอดมินต้องยืนยันด้วยบัญชี Gmail ที่ได้รับอนุญาตก่อนกรอกชื่อผู้ใช้และรหัสผ่าน'
+            : 'เข้าใช้งานได้จากทุกอุปกรณ์ (คอม มือถือ แท็บเล็ต) ด้วยชื่อผู้ใช้และรหัสผ่านตามที่ผู้บริหารกำหนด'
+        }
         size="sm"
       >
-        {!roleUsers.length ? (
-          <div className="space-y-3 text-sm text-[#5a6c60]">
-            <div className="p-3.5 rounded-lg bg-[#fff7e6] border border-[#e4cc92] text-[#7c490c] flex gap-2.5">
-              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold">ยังไม่มีบัญชีผู้ใช้ที่เปิดใช้งานในบทบาทนี้</p>
-                <p className="text-xs mt-1">
-                  {staffUsers.length === 0
-                    ? isOwner
-                      ? 'ระบบเพิ่งเริ่มใช้งาน กรุณากดปุ่ม "สร้างผู้บริหารเริ่มต้น" บนแถบด้านบนเพื่อตั้งค่าผู้บริหารคนแรก'
-                      : 'กรุณาให้ผู้ดูแลระบบตั้งค่าบัญชีผู้บริหารเริ่มต้นก่อน'
-                    : 'หากเพิ่งนำเข้ารายชื่อจากผู้บริหาร กรุณากด "เปิดใช้งานบัญชีใหม่" หรือติดต่อผู้บริหาร'}
-                </p>
-              </div>
+        <div className="space-y-4">
+          {/* Director-Only Google/Gmail Gate */}
+          {isDirectorPrompt && (
+            <div className="space-y-2.5">
+              {!firebaseUser ? (
+                <div className="p-3.5 rounded-lg bg-[#fffaf0] border border-[#e4cc92] space-y-3">
+                  <div className="flex items-start gap-2 text-xs text-[#7c490c]">
+                    <Mail className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold">ขั้นตอนที่ 1: ยืนยันบัญชี Gmail ผู้บริหาร</p>
+                      <p className="mt-0.5">
+                        กรุณาเข้าสู่ระบบด้วยบัญชี Gmail / Google ที่ได้รับอนุญาตก่อน เพื่อปลดล็อกสิทธิ์ผู้บริหารและแอดมิน
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={signingInGoogle}
+                    onClick={handleDirectorGoogleSignIn}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#f3c44b] text-[#2e1703] text-sm font-extrabold hover:brightness-105 disabled:opacity-60"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    {signingInGoogle ? 'กำลังยืนยันบัญชี Google...' : 'เข้าสู่ระบบด้วย Google / Gmail'}
+                  </button>
+                </div>
+              ) : checkingDirectorAuth ? (
+                <div className="p-3 rounded-lg bg-[#f6f8f5] border border-[#dce5de] text-xs text-[#5a6c60]">
+                  กำลังตรวจสอบสิทธิ์อีเมล {firebaseUser.email}...
+                </div>
+              ) : !isDirectorGoogleAuthorized ? (
+                <div className="p-3.5 rounded-lg bg-[#fef3f2] border border-[#fecdca] space-y-3">
+                  <div className="flex items-start gap-2 text-xs text-[#b42318]">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div className="min-w-0 break-words">
+                      <p className="font-bold">อีเมลนี้ยังไม่ได้รับอนุญาตให้เข้าสิทธิ์ผู้บริหาร</p>
+                      <p className="mt-0.5">
+                        บัญชีปัจจุบัน: <span className="font-mono font-semibold">{firebaseUser.email}</span>
+                      </p>
+                      <p className="mt-1 text-[#7c2d12]">
+                        กรุณาเปลี่ยนเป็นบัญชี Gmail ที่ได้รับอนุญาต หรือให้ผู้ดูแลระบบเพิ่มอีเมลนี้ในเมนูจัดการผู้ใช้
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={signingInGoogle}
+                    onClick={handleDirectorGoogleSignIn}
+                    className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border border-[#b42318] bg-white text-[#b42318] text-xs font-bold hover:bg-[#fff5f5]"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    เปลี่ยนบัญชี Google / Gmail
+                  </button>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-lg bg-[#e9f3ee] border border-[#b9dbc9] flex items-center justify-between gap-2 text-xs text-[#0e3d2b]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-[#14533c]" />
+                    <span className="truncate font-semibold">{firebaseUser.email}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDirectorGoogleSignIn}
+                    className="shrink-0 underline font-semibold text-[#14533c] hover:text-[#0e3d2b]"
+                  >
+                    เปลี่ยนบัญชี
+                  </button>
+                </div>
+              )}
             </div>
-          </div>
-        ) : (
-          <form onSubmit={handleStaffLoginSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#1e2d24] mb-1.5">
-                ชื่อผู้ใช้ ({ROLE_LABELS[activeRolePrompt!]})
-              </label>
-              <select
-                value={selectedUserObj?.uid || ''}
-                onChange={(e) => {
-                  setSelectedUid(e.target.value);
-                  setLoginError('');
-                }}
-                className="w-full rounded-lg border border-[#cfdcd3] px-3 py-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#14533c]/30 focus:border-[#14533c]"
-              >
-                {roleUsers.map((u) => (
-                  <option key={u.uid} value={u.uid}>
-                    {u.username}
-                  </option>
-                ))}
-              </select>
-            </div>
+          )}
 
-            <div>
-              <label className="block text-xs font-semibold text-[#1e2d24] mb-1.5">
-                รหัสผ่าน
-              </label>
-              <div className="relative">
-                <input
-                  type={showPw ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  autoComplete="current-password"
-                  placeholder="กรอกรหัสผ่านของท่าน"
-                  className="w-full rounded-lg border border-[#cfdcd3] pl-3 pr-10 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#14533c]/30 focus:border-[#14533c]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPw((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5a6c60] hover:text-[#1e2d24]"
-                  aria-label="แสดงหรือซ่อนรหัสผ่าน"
-                >
-                  {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+          {/* Username + Password Form (Immediately visible for regular staff; unlocked after Gmail check for Director) */}
+          {directorGatePassed &&
+            (!roleUsers.length ? (
+              <div className="space-y-3 text-sm text-[#5a6c60]">
+                <div className="p-3.5 rounded-lg bg-[#fff7e6] border border-[#e4cc92] text-[#7c490c] flex gap-2.5">
+                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">ยังไม่มีบัญชีผู้ใช้ที่เปิดใช้งานในบทบาทนี้</p>
+                    <p className="text-xs mt-1">
+                      {staffUsers.length === 0
+                        ? 'ระบบเพิ่งเริ่มใช้งาน กรุณากดปุ่ม "สร้างผู้บริหารเริ่มต้น" บนแถบด้านบนเพื่อตั้งค่าผู้บริหารคนแรก'
+                        : 'หากเพิ่งนำเข้ารายชื่อจากผู้บริหาร กรุณากด "เปิดใช้งานบัญชีใหม่" หรือติดต่อผู้บริหาร'}
+                    </p>
+                  </div>
+                </div>
               </div>
-            </div>
+            ) : (
+              <form onSubmit={handleStaffLoginSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#1e2d24] mb-1.5">
+                    ชื่อผู้ใช้ ({ROLE_LABELS[activeRolePrompt!]})
+                  </label>
+                  <select
+                    value={selectedUserObj?.uid || ''}
+                    onChange={(e) => {
+                      setSelectedUid(e.target.value);
+                      setLoginError('');
+                    }}
+                    className="w-full rounded-lg border border-[#cfdcd3] px-3 py-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#14533c]/30 focus:border-[#14533c]"
+                  >
+                    {roleUsers.map((u) => (
+                      <option key={u.uid} value={u.uid}>
+                        {u.username}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {loginError && (
-              <div className="p-3 rounded-lg bg-[#fef3f2] border border-[#fecdca] text-xs text-[#b42318] flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{loginError}</span>
-              </div>
-            )}
+                <div>
+                  <label className="block text-xs font-semibold text-[#1e2d24] mb-1.5">
+                    รหัสผ่าน
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPw ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      autoComplete="current-password"
+                      placeholder="กรอกรหัสผ่านของท่าน"
+                      className="w-full rounded-lg border border-[#cfdcd3] pl-3 pr-10 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#14533c]/30 focus:border-[#14533c]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPw((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5a6c60] hover:text-[#1e2d24]"
+                      aria-label="แสดงหรือซ่อนรหัสผ่าน"
+                    >
+                      {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
 
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => onSelectRolePrompt(null)}
-                className="px-4 py-2 rounded-lg border border-[#cfdcd3] text-sm font-medium text-[#1e2d24] hover:bg-[#f6f8f5]"
-              >
-                ยกเลิก
-              </button>
-              <button
-                type="submit"
-                disabled={loginBusy}
-                className="px-4 py-2 rounded-lg bg-[#14533c] text-white text-sm font-semibold hover:bg-[#0e3d2b] disabled:opacity-60"
-              >
-                {loginBusy ? 'กำลังตรวจสอบ...' : 'เข้าสู่ระบบ'}
-              </button>
-            </div>
-          </form>
-        )}
+                {loginError && (
+                  <div className="p-3 rounded-lg bg-[#fef3f2] border border-[#fecdca] text-xs text-[#b42318] flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="break-words min-w-0">{loginError}</span>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onSelectRolePrompt(null)}
+                    className="px-4 py-2 rounded-lg border border-[#cfdcd3] text-sm font-medium text-[#1e2d24] hover:bg-[#f6f8f5]"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={loginBusy}
+                    className="px-4 py-2 rounded-lg bg-[#14533c] text-white text-sm font-semibold hover:bg-[#0e3d2b] disabled:opacity-60"
+                  >
+                    {loginBusy ? 'กำลังตรวจสอบ...' : 'เข้าสู่ระบบ'}
+                  </button>
+                </div>
+              </form>
+            ))}
+        </div>
       </Modal>
 
       {/* First-Time System Owner Director Bootstrap Modal */}
@@ -398,10 +479,38 @@ export function StaffAuthPanel({
         open={bootstrapOpen}
         onClose={() => setBootstrapOpen(false)}
         title="ตั้งค่าบัญชีผู้บริหารเริ่มต้น (System Owner)"
-        subtitle="สร้างบัญชีผู้บริหารคนแรกเข้าฐานข้อมูลกลาง (ปิดรับสมัครอัตโนมัติทันทีหลังสร้างเสร็จ)"
+        subtitle="สร้างบัญชีผู้บริหารคนแรกเข้าฐานข้อมูลกลาง (ต้องยืนยันด้วย Gmail ผู้ดูแลหลักก่อน)"
         size="md"
       >
-        {bootCreatedName ? (
+        {!isOwner ? (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-lg bg-[#fffaf0] border border-[#e4cc92] text-xs text-[#7c490c] space-y-1">
+              <p className="font-bold">ต้องยืนยันด้วย Gmail ผู้ดูแลหลักก่อนสร้างบัญชีเริ่มต้น</p>
+              <p>
+                กรุณาเข้าสู่ระบบด้วยบัญชี Google ({SYSTEM_OWNER_EMAIL})
+                {firebaseUser?.email ? ` — ปัจจุบันลงชื่อเข้าใช้ด้วย ${firebaseUser.email}` : ''}
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBootstrapOpen(false)}
+                className="px-4 py-2 rounded-lg border border-[#cfdcd3] text-sm"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={signingInGoogle}
+                onClick={handleDirectorGoogleSignIn}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#f3c44b] text-[#2e1703] text-sm font-bold hover:brightness-105"
+              >
+                <LogIn className="w-4 h-4" />
+                {signingInGoogle ? 'กำลังยืนยัน...' : 'เข้าสู่ระบบด้วย Google / Gmail'}
+              </button>
+            </div>
+          </div>
+        ) : bootCreatedName ? (
           <div className="space-y-4">
             <div className="p-3.5 rounded-lg bg-[#e9f3ee] border border-[#b9dbc9] text-[#0e3d2b] flex items-center gap-2 text-sm font-semibold">
               <CheckCircle2 className="w-5 h-5 shrink-0" />
@@ -482,7 +591,7 @@ export function StaffAuthPanel({
         )}
       </Modal>
 
-      {/* Pending Account Activation Modal (from imported MW36-users.json) */}
+      {/* Pending Account Activation Modal (from imported MW36-users.json — works on any device) */}
       <Modal
         open={activateOpen}
         onClose={() => setActivateOpen(false)}
